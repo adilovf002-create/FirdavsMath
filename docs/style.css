@@ -38,6 +38,7 @@ main{padding:28px clamp(16px,3vw,40px) 48px;max-width:1180px;width:100%}
 /* Davomat */
 .att{display:grid;grid-template-columns:minmax(130px,1fr) auto auto 62px;gap:14px;align-items:center;padding:9px 18px;border-top:1px solid var(--line)}.att:first-child{border-top:0}
 .seg{display:flex;gap:4px}.seg button{padding:0 11px;font-size:14px}
+.lv button{min-width:46px;font-size:17px;font-weight:600}.legend{display:flex;flex-wrap:wrap;gap:8px 18px;margin:12px 0}.legend span{display:flex;align-items:center;gap:7px}.legend .mk{font-style:normal}
 .seg [aria-pressed=true]{font-weight:600;color:var(--on)}
 .k[aria-pressed=true]{background:var(--ok);border-color:var(--ok)}.l[aria-pressed=true]{background:var(--late);border-color:var(--late)}.v[aria-pressed=true]{background:var(--vlate);border-color:var(--vlate)}.y[aria-pressed=true]{background:var(--red);border-color:var(--red)}.a[aria-pressed=true]{background:var(--blue);border-color:var(--blue)}
 .scroll{overflow-x:auto}.reg{border-collapse:collapse;font-size:14px;width:100%}.reg th,.reg td{padding:8px 7px;text-align:center;border-bottom:1px solid var(--line)}.reg th{font-weight:500;color:var(--mute)}
@@ -55,7 +56,7 @@ form{display:grid;gap:14px}.two{display:grid;grid-template-columns:1fr 1fr;gap:1
 .shell{display:block}.side{position:fixed;inset:auto 0 0;height:auto;flex-direction:row;padding:5px 4px calc(5px + env(safe-area-inset-bottom));z-index:9;gap:0}
 .brand,.who{display:none}.side a{flex:1;flex-direction:column;gap:2px;padding:6px 0;font-size:11px}
 main{padding:20px 14px calc(92px + env(safe-area-inset-bottom))}#toast{bottom:92px}h1{font-size:22px}
-.row{padding:11px 14px;flex-wrap:wrap}.att,.lesson{padding-inline:14px}.lesson{grid-template-columns:62px 1fr;gap:10px 12px}.lesson button{grid-column:1/-1}.two{grid-template-columns:1fr}.att .seg button{font-size:13px;padding:0 3px}}
+.row{padding:11px 14px;flex-wrap:wrap}.att,.lesson{padding-inline:14px}.lesson{grid-template-columns:62px 1fr;gap:10px 12px}.lesson button{grid-column:1/-1}.two{grid-template-columns:1fr}.att .seg button{font-size:13px;padding:0 3px}.att .lv button{font-size:17px}}
 @media(prefers-reduced-motion:no-preference){button{transition:background-color .12s,border-color .12s}}
 .nav{display:inline-flex;gap:8px;align-items:center;white-space:nowrap}
 @media(max-width:760px){.head>.bar{width:100%}.nav{flex:1}.nav b,.nav input{flex:1;text-align:center}.head .bar>select{flex:1 1 100%}.row>button:nth-of-type(2){flex-basis:100%}}

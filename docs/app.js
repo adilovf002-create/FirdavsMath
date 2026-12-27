@@ -12,7 +12,9 @@ const money = n => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ' ') + ' soʻm';
 const signed = n => (n > 0 ? '+' : n < 0 ? '−' : '') + Math.abs(n);
 const shiftDay = (d, n) => new Date(Date.parse(d + 'T00:00:00Z') + n * 864e5).toISOString().slice(0, 10);
 const shiftMon = (m, n) => new Date(Date.UTC(+m.slice(0, 4), +m.slice(5) - 1 + n, 1)).toISOString().slice(0, 7);
-const STATUS = { k: ['Keldi', '✓'], l: ['Kechikdi', 'K'], v: ['Juda kech', 'J'], y: ['Kelmadi', '✕'] };
+/* Davomat pogʻonalari: bazadagi belgi -> [maʼnosi, ekrandagi raqam] */
+const STATUS = { y: ['Kelmadi', 0], k: ['Oʻz vaqtida keldi', 1], l: ['Kechikib keldi', 2], v: ['Juda kech keldi', 3] };
+const legend = () => `<div class="legend sm">${Object.entries(STATUS).map(([k, v]) => `<span><i class="mk ${k}">${v[1]}</i>${v[0]}</span>`).join('')}</div>`;
 
 const st = { me: null, today: '', group: null, day: '', month: '', mode: 'day', archived: false };
 
@@ -81,12 +83,12 @@ const VIEW = {
     if (st.mode === 'month') {
       const r = await get(`register?group=${st.group}&month=${st.month}`);
       return head('Davomat', 'Oylik jadval', groupSel(G) + monthNav() + mode) + (r.days.length && r.students.length ? `<div class="card scroll"><table class="reg num"><thead><tr><th>Oʻquvchi</th>${r.days.map(d => `<th>${WS[wd(d)]}<br>${+d.slice(8)}</th>`).join('')}<th>Keldi</th><th>Kelmadi</th></tr></thead><tbody>${r.students.map(s => { const v = Object.values(s.marks), no = v.filter(x => x === 'y').length;
-        return `<tr><td>${esc(s.name)}</td>${r.days.map(d => { const m = s.marks[d]; return `<td>${m ? `<span class="mk ${m}" title="${STATUS[m][0]}">${STATUS[m][1]}</span>` : '<span class="mute">·</span>'}</td>`; }).join('')}<td><b>${v.length - no}</b></td><td class="${no ? 'red' : ''}"><b>${no}</b></td></tr>`; }).join('')}</tbody></table></div><p class="mute sm" style="margin-top:10px">✓ keldi, K kechikdi, J juda kech keldi, ✕ kelmadi, · belgilanmagan</p>` : '<div class="card empty">Bu oyda dars yoki oʻquvchi yoʻq.</div>');
+        return `<tr><td>${esc(s.name)}</td>${r.days.map(d => { const m = s.marks[d]; return `<td>${m ? `<span class="mk ${m}" title="${STATUS[m][0]}">${STATUS[m][1]}</span>` : '<span class="mute">·</span>'}</td>`; }).join('')}<td><b>${v.length - no}</b></td><td class="${no ? 'red' : ''}"><b>${no}</b></td></tr>`; }).join('')}</tbody></table></div>${legend()}` : '<div class="card empty">Bu oyda dars yoki oʻquvchi yoʻq.</div>');
     }
     const r = await get(`day?group=${st.group}&day=${st.day}`), left = r.students.filter(s => !s.status).length;
     return head('Davomat', `${WD[wd(st.day)]}, ${dayName(st.day)}${r.lesson ? '' : ' (jadvalda dars yoʻq)'}`, groupSel(G) + `<span class="nav"><button data-a="day" data-v="-1" aria-label="Oldingi kun">‹</button><input type="date" data-c="day" value="${st.day}" max="${st.today}" aria-label="Sana"><button data-a="day" data-v="1" aria-label="Keyingi kun" ${st.day >= st.today ? 'disabled' : ''}>›</button></span>` + mode) +
-      (r.students.length ? `<div class="bar" style="margin-bottom:12px"><span class="mute grow">${left ? `${left} oʻquvchi belgilanmagan` : 'Hamma belgilangan'}</span>${left ? '<button data-a="allK">Qolganlar keldi</button>' : ''}</div><div class="card">${r.students.map(s => `<div class="att"><b>${esc(s.name)}</b>
-        <div class="seg" role="group" aria-label="Davomat">${Object.entries(STATUS).map(([k, v]) => `<button class="${k}" data-a="mark" data-id="${s.id}" data-v="${k}" aria-pressed="${s.status === k}">${v[0]}</button>`).join('')}</div>
+      (r.students.length ? `<div class="bar" style="margin-bottom:12px"><span class="mute grow">${left ? `${left} oʻquvchi belgilanmagan` : 'Hamma belgilangan'}</span>${left ? '<button data-a="allK">Qolganlarga 1 qoʻyish</button>' : ''}</div>${legend()}<div class="card">${r.students.map(s => `<div class="att"><b>${esc(s.name)}</b>
+        <div class="seg lv num" role="group" aria-label="Davomat">${Object.entries(STATUS).map(([k, v]) => `<button class="${k}" data-a="mark" data-id="${s.id}" data-v="${k}" aria-pressed="${s.status === k}" aria-label="${v[1]}: ${v[0]}" title="${v[0]}">${v[1]}</button>`).join('')}</div>
         <div class="seg" role="group" aria-label="Faollik">${[['ha', 'Faol'], ['yoq', 'Sust']].map(([k, v]) => `<button class="a" data-a="act" data-id="${s.id}" data-v="${k}" aria-pressed="${s.act === k}" ${s.status === 'y' ? 'disabled' : ''}>${v}</button>`).join('')}</div>
         <span class="coin num">${signed(s.coins)}</span></div>`).join('')}</div>` : '<div class="card empty">Bu guruhda oʻquvchi yoʻq.<br><button class="pri" data-a="studentNew">Oʻquvchi qoʻshish</button></div>');
   },
