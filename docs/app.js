@@ -90,7 +90,7 @@ const VIEW = {
       const held = r.students.some(s => d in s.marks || d in s.cw || d in s.hw) || (d >= st.today && g.days.includes(wd(d)));
       if (r.lessons[d]?.num) n = num[d] = r.lessons[d].num; else if (held) num[d] = ++n;
     }
-    cache.j = { lessons: r.lessons, num };
+    cache.j = { lessons: r.lessons, students: r.students, num };
     const now = d => d === st.today ? 'now' : '';
     const dm = d => `${d.slice(8)}.${d.slice(5, 7)}`;
     const top = d => `<th colspan="3" class="day ${now(d)}"><button class="hd" data-a="lesson" data-v="${d}"><b>${dm(d)}</b><span>${WS[wd(d)]}${num[d] ? ` · ${num[d]}-dars` : ''}</span></button></th>`;
@@ -161,16 +161,21 @@ function teacherForm(t) {
   async f => { const b = { name: f.get('name'), is_admin: f.has('is_admin') }; if (t) b.active = f.has('active'); else b.login = f.get('login'); if (f.get('password')) b.key = await passKey(t ? t.login : b.login, f.get('password')); await api(t ? 'PATCH' : 'POST', 'teachers' + (t ? '/' + t.id : ''), b); toast('Saqlandi'); });
 }
 
-/* Bitta katak: davomat va faollik */
-async function cellBox(id, day) {
-  const s = (await get(`day?group=${st.group}&day=${day}`)).students.find(x => x.id === id);
-  if (!s) return;
-  dlg.innerHTML = `<div class="stack"><div><h2>${esc(s.name)}</h2><p class="mute">${WD[wd(day)]}, ${dayName(day)}</p></div>
-    <div class="pick" role="group" aria-label="Davomat">${Object.entries(STATUS).map(([k, v]) => `<button class="${k}" data-a="mark" data-id="${id}" data-day="${day}" data-v="${k}" aria-pressed="${s.status === k}"><b>${v[1]}</b><span>${v[0]}</span></button>`).join('')}</div>
-    <div class="seg two" role="group" aria-label="Faollik">${[['ha', 'Darsda faol'], ['yoq', 'Sust']].map(([k, v]) => `<button class="a" data-a="act" data-id="${id}" data-day="${day}" data-v="${k}" aria-pressed="${s.act === k}" ${s.status === 'y' ? 'disabled' : ''}>${v}</button>`).join('')}</div>
-    <div class="acts">${s.status ? `<button class="link dan" data-a="mark" data-id="${id}" data-day="${day}" data-v="">Belgini oʻchirish</button>` : ''}<button data-close>Yopish</button></div></div>`;
-  if (!dlg.open) dlg.showModal();
+/* Katak yonida ochiladigan kichik raqamlar ustuni */
+const pick = document.body.appendChild(Object.assign(document.createElement('div'), { id: 'pick', popover: 'auto' }));
+pick.setAttribute('role', 'group'); pick.setAttribute('aria-label', 'Davomat');
+function pickBox(cell) {
+  const id = +cell.dataset.id, day = cell.dataset.v, cur = cache.j.students.find(x => x.id === id)?.marks[day];
+  pick.innerHTML = Object.entries(STATUS).map(([k, v]) => `<button class="mk ${k}" data-a="mark" data-id="${id}" data-day="${day}" data-v="${cur === k ? '' : k}" aria-pressed="${cur === k}" aria-label="${v[1]}: ${v[0]}" title="${v[0]}">${v[1]}</button>`).join('');
+  pick.showPopover();
+  const c = cell.getBoundingClientRect(), h = pick.offsetHeight, w = pick.offsetWidth;
+  const below = c.bottom + 4 + h <= innerHeight, top = below ? c.bottom + 4 : c.top - 4 - h;
+  pick.style.top = Math.max(4, top) + 'px';
+  pick.style.left = Math.min(innerWidth - w - 4, Math.max(4, c.left + (c.width - w) / 2)) + 'px';
 }
+// Jadval surilsa yoki sahifa almashsa, ustun yopiladi
+const closePick = () => { if (pick.matches(':popover-open')) pick.hidePopover(); };
+addEventListener('scroll', closePick, true); addEventListener('resize', closePick); addEventListener('hashchange', closePick);
 
 /* Darsning raqami, CW/HW mavzu kodi va maksimal bahosi */
 function lessonForm(d) {
@@ -192,11 +197,10 @@ async function saveGrade(x) {
 const find = (L, id) => L.find(x => x.id === +id);
 const ACT = {
   openDay: b => { st.group = +b.dataset.id; st.month = st.today.slice(0, 7); location.hash = 'jurnal'; },
-  cell: b => cellBox(+b.dataset.id, b.dataset.v),
+  cell: b => pickBox(b),
   lesson: b => lessonForm(b.dataset.v),
   mon: b => { st.month = shiftMon(st.month, +b.dataset.v); return render(); },
-  mark: async b => { await api('PUT', 'attendance', { student_id: +b.dataset.id, day: b.dataset.day, status: b.dataset.v || null }); dlg.close(); return render(); },
-  act: async b => { await api('PUT', 'activity', { student_id: +b.dataset.id, day: b.dataset.day, value: b.ariaPressed === 'true' ? null : b.dataset.v }); return cellBox(+b.dataset.id, b.dataset.day); },
+  mark: async b => { await api('PUT', 'attendance', { student_id: +b.dataset.id, day: b.dataset.day, status: b.dataset.v || null }); closePick(); return render(); },
   allK: async () => { await api('POST', 'attendance/rest', { group_id: st.group, day: st.today }); return render(); },
   bonus: b => form(b.dataset.n, `<label>Tanga soni (jarima uchun minus bilan)<input name="n" type="number" step="1" required placeholder="20 yoki -10"></label><label>Sababi<input name="reason" maxlength="120" placeholder="Olimpiadada 1-oʻrin"></label>`, async f => { await api('POST', 'coins', { student_id: +b.dataset.id, n: +f.get('n'), reason: f.get('reason') }); toast('Tanga yozildi'); }),
   history: async b => { const L = await get(`students/${b.dataset.id}/coins?month=${st.month}`); dlg.innerHTML = `<div class="stack"><h2>${esc(b.dataset.n)}, ${monName(st.month)}</h2><div>${L.map(c => `<div class="row" style="padding-inline:0"><div class="grow">${esc(c.reason)}<div class="mute sm">${dayName(c.day)}</div></div><b class="num ${c.n < 0 ? 'red' : ''}">${signed(c.n)}</b>${c.manual ? `<button class="link dan" data-a="coinDel" data-id="${c.id}">Oʻchirish</button>` : ''}</div>`).join('') || '<p class="mute">Bu oyda tanga yoʻq.</p>'}</div><div class="acts"><button data-close>Yopish</button></div></div>`; dlg.showModal(); },
