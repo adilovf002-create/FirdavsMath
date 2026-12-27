@@ -1,4 +1,6 @@
-import { today, weekday, isDay, isMonth, daysOn } from './dates.js';
+import { today, weekday, isDay, isMonth, daysOn, lastDay } from './dates.js';
+import { tgConfig, api as tgApi, queue, flush, incoming, morning } from './telegram.js';
+import { stats, dayText, weekText } from './messages.js';
 import { hashKey, checkKey, same, createSession, sha, blocked, failed } from './auth.js';
 import { RULES, rules, label, markCoin, paymentCoin, closePreviousMonth } from './coins.js';
 
@@ -25,7 +27,11 @@ async function context(req, env, url) {
   const me = /^[0-9a-f]{64}$/.test(token) ? await q(`SELECT t.id, t.name, t.login, t.is_admin FROM sessions s JOIN teachers t ON t.id=s.teacher_id
     WHERE s.token_hash=? AND s.expires>? AND t.active=1`, await sha(token), Date.now()).first() : null;
   let body = {};
-  if (req.method !== 'GET') {
+  if (req.method !== 'GET' && (req.headers.get('Content-Type') || '').startsWith('multipart/')) {
+    if (!me) throw new Bad('Avval tizimga kiring', 401);
+    if (Number(req.headers.get('Content-Length')) > 11e6) throw new Bad('Fayl 10 MB dan kichik boʻlsin', 413);
+    body = Object.fromEntries(await req.formData());
+  } else if (req.method !== 'GET') {
     const t = await req.text();
     if (t.length > 65536) throw new Bad('Soʻrov juda katta', 413);
     try { body = t ? JSON.parse(t) : {}; } catch { throw new Bad('Soʻrov notoʻgʻri'); }
@@ -37,7 +43,7 @@ async function context(req, env, url) {
     return g;
   };
   return {
-    env, db, q, me, body, token, query: Object.fromEntries(url.searchParams), ip: req.headers.get('CF-Connecting-IP') || 'local',
+    env, db, q, me, body, token, req, origin: url.origin, query: Object.fromEntries(url.searchParams), ip: req.headers.get('CF-Connecting-IP') || 'local',
     all: async (sql, ...p) => (await q(sql, ...p).all()).results,
     group,
     student: async id => {
@@ -312,6 +318,139 @@ async function handle(req, env) {
   throw new Bad('Topilmadi', 404);
 }
 
+/* ---------- Telegram ---------- */
+const setSetting = (c, k, v) => c.q('INSERT OR REPLACE INTO settings (key,value) VALUES (?,?)', k, v).run();
+on('GET', 'tg', 'user', async c => {
+  const cfg = await tgConfig(c.db);
+  return { bot: cfg?.bot || '', morning: await c.q("SELECT value FROM settings WHERE key='morning'").first('value') === '1', left: await c.q('SELECT count(*) n FROM outbox').first('n') };
+});
+on('PUT', 'tg', 'admin', async c => {
+  const token = String(c.body.token ?? '').trim();
+  if (!/^\d+:[\w-]{30,}$/.test(token)) throw new Bad('Bot tokeni notoʻgʻri koʻrinishda');
+  const me = await tgApi(token, 'getMe').catch(() => null);
+  if (!me?.ok) throw new Bad('Telegram bu tokenni qabul qilmadi');
+  const secret = await sha('tg-hook:' + token);
+  const hook = await tgApi(token, 'setWebhook', { url: c.origin + '/api/tg/hook', secret_token: secret, allowed_updates: ['message'] });
+  if (!hook.ok) throw new Bad('Botni saytga ulab boʻlmadi. Birozdan keyin qayta urining');
+  await setSetting(c, 'tg', JSON.stringify({ token, bot: me.result.username, secret }));
+  return { bot: me.result.username };
+});
+on('DELETE', 'tg', 'admin', async c => {
+  const cfg = await tgConfig(c.db);
+  if (cfg) await tgApi(cfg.token, 'deleteWebhook').catch(() => null);
+  await c.q("DELETE FROM settings WHERE key='tg'").run();
+  return OK;
+});
+on('PUT', 'tg/morning', 'admin', async c => { await setSetting(c, 'morning', c.body.on ? '1' : '0'); return OK; });
+on('POST', 'tg/hook', 'open', async c => {
+  const cfg = await tgConfig(c.db);
+  if (!cfg || !await same(c.req.headers.get('X-Telegram-Bot-Api-Secret-Token') || '', cfg.secret)) throw new Bad('Ruxsat yoʻq', 403);
+  await incoming(c.db, cfg, c.body);
+  return OK;
+});
+on('POST', 'tg/flush', 'user', c => flush(c.db));
+
+on('GET', 'parents', 'user', async c => {
+  const g = await c.group(c.query.group);
+  const missing = await c.all('SELECT s.id FROM students s LEFT JOIN links l ON l.student_id=s.id WHERE s.group_id=? AND s.archived=0 AND l.code IS NULL', g.id);
+  if (missing.length) await c.db.batch(missing.map(s => c.q('INSERT OR IGNORE INTO links (student_id,code) VALUES (?,?)', s.id, crypto.randomUUID().replaceAll('-', '').slice(0, 16))));
+  return c.all(`SELECT s.id, ${NAME} name, l.code, (SELECT count(*) FROM parents p WHERE p.student_id=s.id) n
+    FROM students s JOIN links l ON l.student_id=s.id WHERE s.group_id=? AND s.archived=0 ORDER BY name`, g.id);
+});
+on('DELETE', 'parents/:id', 'user', async (c, id) => { await c.student(id); await c.q('DELETE FROM parents WHERE student_id=?', id).run(); return OK; });
+
+/** Oʻquvchilar ota-onalarining chatlari: {student_id: [chat]} */
+async function chats(c) {
+  const out = {};
+  for (const p of await c.all(`SELECT p.student_id, p.chat FROM parents p JOIN students s ON s.id=p.student_id JOIN groups g ON g.id=s.group_id WHERE s.archived=0 AND ${c.scope}`)) (out[p.student_id] ??= []).push(p.chat);
+  return out;
+}
+const connected = async c => { if (!await tgConfig(c.db)) throw new Bad('Avval Sozlamalarda Telegram botni ulang'); };
+/** Navbatga qoʻyib, birinchi qismini darhol yuboradi */
+async function deliver(c, list) {
+  if (!list.length) throw new Bad('Ulangan ota-ona topilmadi');
+  await queue(c.db, list);
+  return { total: list.length, ...await flush(c.db) };
+}
+
+/* ---------- Yakun va xabarlar ---------- */
+async function summary(c, q) {
+  const g = await c.group(q.group), to = pastDay(q.day), week = q.kind === 'week';
+  const monday = new Date(Date.parse(to + 'T00:00:00Z') - ((weekday(to) + 6) % 7) * 864e5).toISOString().slice(0, 10);
+  const from = week ? monday : to;
+  return (await stats(c, g.id, from, to)).map(s => ({ id: s.id, name: s.name, text: week ? weekText(s, from, to) : dayText(s, to, g.name) }));
+}
+on('GET', 'summary', 'user', async c => { const list = await summary(c, c.query), p = await chats(c); return list.map(s => ({ ...s, parents: p[s.id]?.length || 0 })); });
+on('POST', 'summary', 'user', async c => {
+  await connected(c);
+  const p = await chats(c);
+  return deliver(c, (await summary(c, c.body)).filter(s => s.text).flatMap(s => (p[s.id] || []).map(chat => ({ chat, text: s.text }))));
+});
+
+/** to: 'all' | 'debt' | 'g:<id>'. {ism} va {qarz} har bir oʻquvchiga moslanadi. */
+async function targets(c, to) {
+  const m = today().slice(0, 7);
+  const g = String(to).startsWith('g:') ? await c.group(to.slice(2)) : null;
+  if (!g && !['all', 'debt'].includes(to)) throw new Bad('Kimga yuborishni tanlang');
+  const list = await c.all(`SELECT s.id, ${NAME} name, s.group_id, s.fee - (SELECT coalesce(sum(amount),0) FROM payments WHERE student_id=s.id AND month=?) debt
+    FROM students s JOIN groups g ON g.id=s.group_id WHERE s.archived=0 AND ${c.scope} ORDER BY name`, m);
+  return list.filter(s => g ? s.group_id === g.id : to === 'debt' ? s.debt > 0 : true);
+}
+on('POST', 'message', 'user', async c => {
+  await connected(c);
+  const text = str(c.body.text, 3000, 'Xabar matni'), p = await chats(c), seen = new Set(), out = [];
+  for (const s of await targets(c, c.body.to)) for (const chat of p[s.id] || []) {
+    const t = text.replaceAll('{ism}', s.name).replaceAll('{qarz}', Math.max(0, s.debt).toLocaleString('ru-RU') + ' soʻm');
+    if (!seen.has(chat + '|' + t)) { seen.add(chat + '|' + t); out.push({ chat, text: t }); }
+  }
+  return deliver(c, out);
+});
+
+/* ---------- Uyga vazifa va materiallar ---------- */
+on('GET', 'homework', 'user', async c => c.all('SELECT * FROM homework WHERE group_id=? ORDER BY id DESC LIMIT 30', (await c.group(c.query.group)).id));
+on('DELETE', 'homework/:id', 'user', async (c, id) => {
+  const h = await c.q('SELECT * FROM homework WHERE id=?', id).first();
+  if (!h) throw new Bad('Vazifa topilmadi', 404);
+  await c.group(h.group_id);
+  await c.q('DELETE FROM homework WHERE id=?', id).run();
+  return OK;
+});
+on('POST', 'homework', 'user', async c => {
+  const g = await c.group(c.body.group_id), text = str(c.body.text, 900, 'Vazifa matni'), due = c.body.due ? String(c.body.due) : '';
+  if (due && !isDay(due)) throw new Bad('Muddat notoʻgʻri');
+  const file = c.body.file instanceof File && c.body.file.size ? c.body.file : null;
+  if (file && file.size > 10e6) throw new Bad('Fayl 10 MB dan kichik boʻlsin', 413);
+  const message = `📚 ${g.name}: uyga vazifa\n\n${text}${due ? `\n\nTopshirish muddati: ${due.slice(8)}.${due.slice(5, 7)}.${due.slice(0, 4)}` : ''}`;
+  const p = await chats(c), list = [...new Set((await targets(c, 'g:' + g.id)).flatMap(s => p[s.id] || []))];
+  const cfg = await tgConfig(c.db);
+  let fileId = '', first = 0;
+  if (file) {
+    if (!cfg || !list.length) throw new Bad('Fayl yuborish uchun bot va kamida bitta ota-ona ulangan boʻlsin');
+    // Fayl bir marta yuklanadi, qolganlarga Telegram bergan raqami boʻyicha ketadi
+    for (; first < Math.min(list.length, 5) && !fileId; first++) {
+      const f = new FormData();
+      f.append('chat_id', list[first]); f.append('caption', message); f.append('document', file, file.name);
+      const r = await tgApi(cfg.token, 'sendDocument', f);
+      const d = r.result?.document || r.result?.video || r.result?.audio;
+      fileId = r.ok && d ? d.file_id : '';
+    }
+    if (!fileId) throw new Bad('Telegram faylni qabul qilmadi');
+  }
+  await c.q('INSERT INTO homework (group_id,text,due,day) VALUES (?,?,?,?)', g.id, text + (file ? `\n📎 ${file.name}` : ''), due, today()).run();
+  if (!cfg) return { total: 0, sent: 0, failed: 0, left: 0 };
+  await queue(c.db, list.slice(first).map(chat => ({ chat, text: message, file: fileId })));
+  const r = await flush(c.db);
+  return { total: list.length, ...r, sent: r.sent + (file ? 1 : 0) };
+});
+
+/* ---------- Hisobot ---------- */
+on('GET', 'report', 'user', async c => {
+  const g = await c.group(c.query.group), m = month(c.query.month);
+  const list = await stats(c, g.id, m + '-01', lastDay(m));
+  const paid = await c.all('SELECT p.student_id, sum(p.amount) sum FROM payments p JOIN students s ON s.id=p.student_id WHERE s.group_id=? AND p.month=? GROUP BY p.student_id', g.id, m);
+  return list.map(({ marks, grades, total, ...s }) => ({ ...s, paid: paid.find(p => p.student_id === s.id)?.sum || 0 }));
+});
+
 export default {
   async fetch(req, env) {
     const H = { 'Access-Control-Allow-Origin': env.SITE_ORIGIN, 'Vary': 'Origin', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
@@ -325,5 +464,9 @@ export default {
     }
     return Response.json(out, { status, headers: H });
   },
-  scheduled: (e, env) => closePreviousMonth(env.DB),
+  async scheduled(e, env) {
+    if (e.cron === '10 19 * * *') return closePreviousMonth(env.DB);
+    await morning(env.DB);
+    await flush(env.DB);
+  },
 };

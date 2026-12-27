@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { local, keyOf } from '../scripts/local.js';
 import { today, prevMonth, lastDay } from '../worker/dates.js';
 import { closePreviousMonth } from '../worker/coins.js';
+import { incoming } from '../worker/telegram.js';
 
 const D = today(), M = D.slice(0, 7), PM = prevMonth(M), stops = [];
 test.after(() => Promise.all(stops.map(f => f())));
@@ -155,4 +156,45 @@ test('dars jadvali: sanadan boshlab amal qiladi, eski sanalar oʻzgarmaydi', asy
   assert.deepEqual([g.base, g.days, g.plan.length], [[1, 3], [2, 4], 1]);
   assert.equal((await put({ from: '2026-01-05', days: [6] })).code, 200);
   assert.deepEqual((await a('GET', '/api/groups')).body.find(x => x.id === g1).plan.map(p => p.from), ['2026-01-05']);
+});
+
+test('telegram: ulash, ota-ona, yakun, xabar, vazifa va hisobot', async () => {
+  const sent = [];
+  const outbound = async req => {
+    const method = req.url.split('/').pop(), form = (req.headers.get('Content-Type') || '').startsWith('multipart/');
+    const body = form ? Object.fromEntries(await req.formData()) : await req.json().catch(() => ({}));
+    sent.push({ method, body });
+    return Response.json({ ok: true, result: { username: 'sinov_bot', ...(method === 'sendDocument' && { document: { file_id: 'F1' } }) } });
+  };
+  const { call, stop, db } = await local({ outbound }); stops.push(stop);
+  let token = '';
+  const a = async (method, url, body, headers) => {
+    const r = await call(method, url, body, token), j = await r.json();
+    if (j.token) token = j.token;
+    return { code: r.status, body: j };
+  };
+  await a('POST', '/api/setup', { code: 'kod', name: 'Admin', login: 'admin', key: keyOf('admin') });
+  const g = (await a('POST', '/api/groups', { name: 'G1', days: [0, 1, 2, 3, 4, 5, 6] })).body.id;
+  const s = (await a('POST', '/api/students', { first_name: 'Ali', group_id: g, fee: 100 })).body.id;
+  await a('PUT', '/api/attendance', { student_id: s, day: D, status: 'k' });
+  assert.equal((await a('POST', '/api/message', { to: 'all', text: 'x' })).code, 400);
+  assert.equal((await a('POST', '/api/tg/hook', {})).code, 403);
+  const t = '123:' + 'a'.repeat(35);
+  assert.equal((await a('PUT', '/api/tg', { token: t })).body.bot, 'sinov_bot');
+  const secret = sent.find(x => x.method === 'setWebhook').body.secret_token;
+  const code = (await a('GET', `/api/parents?group=${g}`)).body[0].code;
+  const real = globalThis.fetch; globalThis.fetch = async () => Response.json({ ok: true });
+  try { await incoming(db, { token: t }, { message: { chat: { id: 1, type: 'private' }, text: '/start p_' + code, from: { first_name: 'Ota' } } }); }
+  finally { globalThis.fetch = real; }
+  assert.ok(code && secret);
+  const sum = (await a('GET', `/api/summary?group=${g}&day=${D}&kind=day`)).body[0];
+  assert.match(sum.text, /oʻz vaqtida keldi/);
+  assert.equal(sum.parents, 1);
+  assert.equal((await a('POST', '/api/summary', { group: g, day: D, kind: 'week' })).body.sent, 1);
+  assert.equal((await a('POST', '/api/message', { to: 'debt', text: '{ism}: {qarz}' })).body.sent, 1);
+  assert.equal(sent.at(-1).body.text, 'Ali: 100 soʻm');
+  assert.equal((await a('POST', '/api/homework', { group_id: g, text: '1-misol', due: D })).body.sent, 1);
+  assert.equal((await a('GET', `/api/homework?group=${g}`)).body.length, 1);
+  const r = (await a('GET', `/api/report?group=${g}&month=${M}`)).body[0];
+  assert.deepEqual([r.k, r.y, r.cw, r.paid], [1, 0, null, 0]);
 });

@@ -7,6 +7,6 @@
   "vars": { "SITE_ORIGIN": "https://adilovf002-create.github.io" },
   "preview_urls": false,
   "observability": { "enabled": true },
-  // Har kuni Toshkent vaqti bilan 00:10 da
-  "triggers": { "crons": ["10 19 * * *"] }
+  // Toshkent vaqti bilan: 00:10 da oylik hisob, 06:00 da ertalabki eslatma
+  "triggers": { "crons": ["10 19 * * *", "0,5,10 1 * * *"] }
 }

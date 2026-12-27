@@ -24,7 +24,12 @@ const mkHtml = k => k ? `<span class="mk ${k}">${STATUS[k][2]}</span>` : '<span 
 const daysOn = (g, d) => g.plan.reduce((now, p) => p.from <= d ? p.days : now, g.base);
 const WEEK = [1, 2, 3, 4, 5, 6];
 const dmy = d => `${d.slice(8)}.${d.slice(5, 7)}.${d.slice(0, 4)}`;
-const st = { me: null, today: '', group: null, month: '', archived: false };
+const st = { me: null, today: '', group: null, month: '', archived: false, tab: 'yakun', kind: 'day', day: '' };
+/* Hisobot ustunlari: [nomi, qiymati] */
+const REP = [['Keldi', s => s.k + s.l + s.v], ['Kechikdi', s => s.l], ['Juda kech', s => s.v], ['Kelmadi', s => s.y], ['CW', s => s.cw], ['HW', s => s.hw], ['Tanga', s => s.coins], ['Toʻladi', s => s.paid], ['Qarzi', s => Math.max(0, s.fee - s.paid)]];
+/* Tayyor xabar shablonlari */
+const TPL = [['Dars vaqti', 'Hurmatli ota-onalar! Bugun dars soat 15:00 da boʻladi. Farzandingiz oʻz vaqtida kelishini soʻraymiz.'], ['Dars boʻlmaydi', 'Hurmatli ota-onalar! Bugun dars boʻlmaydi. Keyingi dars vaqtida koʻrishamiz.'],
+  ['Toʻlov eslatmasi', 'Hurmatli ota-ona! {ism} uchun shu oylik toʻlovni oy oxirigacha amalga oshirishingizni soʻraymiz.'], ['Qarz eslatmasi', '🔔 Eslatma: {ism} uchun shu oylik toʻlovdan {qarz} qoldi.']];
 
 /* Kirish belgisi shu brauzerda saqlanadi */
 const token = { get: () => localStorage.getItem('fm-token') || '', set: t => t ? localStorage.setItem('fm-token', t) : localStorage.removeItem('fm-token') };
@@ -37,7 +42,8 @@ async function passKey(login, pw) {
 }
 async function api(method, url, body) {
   let r;
-  try { r = await fetch(API + '/api/' + url, { method, headers: { ...(token.get() && { Authorization: 'Bearer ' + token.get() }), ...(body && { 'Content-Type': 'application/json' }) }, body: body && JSON.stringify(body) }); }
+  const file = body instanceof FormData;
+  try { r = await fetch(API + '/api/' + url, { method, headers: { ...(token.get() && { Authorization: 'Bearer ' + token.get() }), ...(body && !file && { 'Content-Type': 'application/json' }) }, body: body && (file ? body : JSON.stringify(body)) }); }
   catch { throw new Error('Server bilan aloqa yoʻq. Internetni tekshiring'); }
   const j = await r.json().catch(() => ({}));
   if (r.status === 401 && st.me) { st.me = null; token.set(''); dlg.close(); boot(); }
@@ -66,9 +72,9 @@ const I = {
   jadval: '<rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/>',
   bugun: '<path d="M4 11l8-7 8 7v9H4z"/><path d="M10 20v-6h4v6"/>', jurnal: '<path d="M9 11l3 3 8-8"/><path d="M20 12v8H4V4h10"/>',
   tangalar: '<circle cx="12" cy="12" r="8.5"/><path d="M12 8v8M9.5 10h5M9.5 14h5"/>', tolov: '<rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10.5h18M7 15h3"/>',
-  oquvchilar: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.6 3.4-5.5 6.5-5.5s5.7 1.9 6.5 5.5M16 4.8a3.5 3.5 0 0 1 0 6.6M18 15c2 .7 3.1 2.4 3.5 5"/>', sozlamalar: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
+  oquvchilar: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.6 3.4-5.5 6.5-5.5s5.7 1.9 6.5 5.5M16 4.8a3.5 3.5 0 0 1 0 6.6M18 15c2 .7 3.1 2.4 3.5 5"/>', xabarlar: '<path d="M4 5h16v11H9l-5 4z"/><path d="M8 9h8M8 12h5"/>', hisobot: '<path d="M4 20h16"/><path d="M7 20v-7M12 20V5M17 20v-10"/>', sozlamalar: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
 };
-const PAGES = [['bugun', 'Bugun'], ['jurnal', 'Jurnal'], ['jadval', 'Dars jadvalim'], ['tangalar', 'Tangalar'], ['tolov', 'Toʻlov'], ['oquvchilar', 'Oʻquvchilar'], ['sozlamalar', 'Sozlamalar']];
+const PAGES = [['bugun', 'Bugun'], ['jurnal', 'Jurnal'], ['jadval', 'Dars jadvalim'], ['tangalar', 'Tangalar'], ['tolov', 'Toʻlov'], ['xabarlar', 'Xabarlar'], ['hisobot', 'Hisobot'], ['oquvchilar', 'Oʻquvchilar'], ['sozlamalar', 'Sozlamalar']];
 const page = () => { const h = location.hash.slice(1).replace('davomat', 'jurnal'); return PAGES.some(p => p[0] === h) ? h : 'bugun'; };
 const head = (t, sub, right = '') => `<div class="head"><div><h1>${t}</h1>${sub ? `<p class="mute">${sub}</p>` : ''}</div><div class="bar">${right}</div></div>`;
 const monthNav = () => `<span class="nav"><button data-a="mon" data-v="-1" aria-label="Oldingi oy">‹</button><b>${monName(st.month)}</b><button data-a="mon" data-v="1" aria-label="Keyingi oy" ${st.month >= st.today.slice(0, 7) ? 'disabled' : ''}>›</button></span>`;
@@ -174,6 +180,45 @@ const VIEW = {
       `<div class="card scroll" data-key="pay-${st.group}"><table class="reg num"><thead><tr><th class="nm">Oʻquvchi</th>${months.map(m => `<th class="${now(m)}">${cap(MON[+m.slice(5) - 1])}<br><span class="sm">${m.slice(0, 4)}</span></th>`).join('')}<th class="day">Jami</th></tr></thead><tbody>${L.map(s => `<tr><td class="nm">${esc(s.name)}${s.archived ? ' <span class="tag">arxiv</span>' : ''}<div class="mute sm">${s.fee ? digits(s.fee) : 'oylik yozilmagan'}</div></td>${months.map(m => cell(s, m)).join('')}<td class="day"><b>${digits(months.reduce((a, m) => a + (s.m[m]?.paid || 0), 0))}</b></td></tr>`).join('')}</tbody><tfoot><tr><td class="nm">Yigʻildi</td>${months.map(m => `<td class="${now(m)}">${digits(sum(L, m))}</td>`).join('')}<td class="day">${digits(months.reduce((a, m) => a + sum(L, m), 0))}</td></tr></tfoot></table></div>`
       : '<div class="card empty">Bu guruhda oʻquvchi yoʻq.</div>');
   },
+  async xabarlar() {
+    const [G, tg] = await Promise.all([get('groups'), get('tg')]); if (!G.length) return head('Xabarlar') + noGroups();
+    if (!G.some(g => g.id === st.group)) st.group = G[0].id;
+    cache.G = G;
+    const tab = st.tab, tabs = [['yakun', 'Yakun'], ['vazifa', 'Vazifa'], ['xabar', 'Xabar'], ['ulash', 'Ota-onalar']];
+    const groups = `<div class="chips" role="group" aria-label="Guruh">${G.map(x => chip('group', `data-id="${x.id}"`, x.id === st.group, esc(x.name))).join('')}</div>`;
+    let html = head('Xabarlar') + `<div class="chips tabs" role="group" aria-label="Turi">${tabs.map(([k, t]) => chip('tab', `data-v="${k}"`, k === tab, t)).join('')}</div>`;
+    if (!tg.bot) html += `<div class="card pad note">Telegram bot hali ulanmagan. Matnlarni nusxalab yuborishingiz mumkin. ${st.me.is_admin ? '<a href="#sozlamalar">Sozlamalarda botni ulang</a>' : 'Administrator botni Sozlamalarda ulaydi.'}</div>`;
+    if (tg.left) html += `<div class="card row"><span class="grow">Navbatda ${tg.left} ta xabar qoldi</span><button class="pri" data-a="flush">Yuborishni davom ettirish</button></div>`;
+    if (tab === 'yakun') {
+      st.day ||= st.today;
+      const L = await get(`summary?group=${st.group}&day=${st.day}&kind=${st.kind}`), ready = L.filter(s => s.text), n = ready.reduce((a, s) => a + s.parents, 0); cache.sum = L;
+      return html + groups + `<div class="stack narrow"><div class="card pad"><div class="chips" role="group" aria-label="Davr">${chip('kind', 'data-v="day"', st.kind === 'day', 'Kunlik')}${chip('kind', 'data-v="week"', st.kind === 'week', 'Haftalik')}</div>
+        <label>${st.kind === 'week' ? 'Hafta (dushanbadan shu sanagacha)' : 'Sana'}<input type="date" data-c="day" value="${st.day}" max="${st.today}"></label>
+        <button class="pri" data-a="sendSummary" ${tg.bot && n ? '' : 'disabled'}>Ota-onalarga yuborish (${n} ta)</button></div>
+        <div class="card">${L.map(s => `<div class="row top"><div class="grow"><b>${esc(s.name)}</b><div class="pre sm">${s.text ? esc(s.text) : '<span class="mute">Belgi yoʻq</span>'}</div></div>${s.text ? `<div class="aside"><span class="tag">${s.parents ? s.parents + ' ta ota-ona' : 'ulanmagan'}</span><button data-a="copy" data-id="${s.id}">Nusxalash</button></div>` : ''}</div>`).join('') || '<div class="empty">Oʻquvchi yoʻq.</div>'}</div></div>`;
+    }
+    if (tab === 'vazifa') {
+      const L = await get('homework?group=' + st.group);
+      return html + groups + `<div class="stack narrow"><form id="hw" class="card pad"><h2>Yangi vazifa</h2><label>Vazifa matni<textarea name="text" rows="4" maxlength="900" required placeholder="125-bet, 1 – 10-misollar"></textarea></label>
+        <label>Topshirish muddati<input type="date" name="due" min="${st.today}"></label><label>Fayl (video, PDF, rasm, Word), 10 MB gacha<input type="file" name="file"></label>
+        <p class="err" role="alert"></p><button class="pri">${tg.bot ? 'Saqlash va yuborish' : 'Saqlash'}</button></form>
+        <div class="card">${L.map(h => `<div class="row top"><div class="grow"><div class="pre">${esc(h.text)}</div><div class="mute sm">${dmy(h.day)}${h.due ? `, muddati ${dmy(h.due)}` : ''}</div></div><button class="link dan" data-a="hwDel" data-id="${h.id}">Oʻchirish</button></div>`).join('') || '<div class="empty">Hali vazifa yoʻq.</div>'}</div></div>`;
+    }
+    if (tab === 'xabar') return html + `<div class="stack narrow"><form id="msg" class="card pad"><label>Kimga<select name="to">${st.me.is_admin ? '<option value="all">Hamma ota-onalarga</option>' : '<option value="all">Guruhlarimning hammasiga</option>'}${G.map(g => `<option value="g:${g.id}">${esc(g.name)}</option>`).join('')}<option value="debt">Shu oy qarzi borlarga</option></select></label>
+      <div class="chips">${TPL.map((t, i) => chip('tpl', `type="button" data-v="${i}"`, false, t[0])).join('')}</div>
+      <label>Xabar matni<textarea name="text" rows="6" maxlength="3000" required></textarea></label><p class="sm mute">{ism} oʻrniga oʻquvchining ismi, {qarz} oʻrniga shu oygi qarzi yoziladi.</p>
+      <p class="err" role="alert"></p><button class="pri" ${tg.bot ? '' : 'disabled'}>Yuborish</button></form></div>`;
+    const P = await get('parents?group=' + st.group); cache.par = P; cache.bot = tg.bot;
+    return html + groups + `<div class="stack narrow"><p class="mute sm">Ota-ona havolani bosib, Telegramda START tugmasini bosadi. Shundan keyin xabarlar unga keladi.</p><div class="card">${P.map(s => `<div class="row"><div class="grow"><b>${esc(s.name)}</b><div class="mute sm">${s.n ? s.n + ' ta Telegram ulangan' : 'ulanmagan'}</div></div>${s.n ? `<button class="link dan" data-a="unlink" data-id="${s.id}">Uzish</button>` : ''}<button data-a="link" data-id="${s.id}" ${tg.bot ? '' : 'disabled'}>Havolani nusxalash</button></div>`).join('') || '<div class="empty">Oʻquvchi yoʻq.</div>'}</div></div>`;
+  },
+  async hisobot() {
+    const G = await get('groups'); if (!G.length) return head('Hisobot') + noGroups();
+    if (!G.some(g => g.id === st.group)) st.group = G[0].id;
+    const L = await get(`report?group=${st.group}&month=${st.month}`); cache.rep = L;
+    const pc = v => v === null ? '—' : v + '%';
+    return head('Hisobot', '', monthNav() + `<button data-a="csv" ${L.length ? '' : 'disabled'}>Excelga yuklab olish</button>`) + `<div class="chips" role="group" aria-label="Guruh">${G.map(x => chip('group', `data-id="${x.id}"`, x.id === st.group, esc(x.name))).join('')}</div>` + (L.length ?
+      `<div class="card scroll" data-key="rep-${st.group}"><table class="reg num"><thead><tr><th class="nm">Oʻquvchi</th>${REP.map(c => `<th>${c[0]}</th>`).join('')}</tr></thead><tbody>${L.map(s => `<tr><td class="nm">${esc(s.name)}</td>${REP.map((c, i) => `<td>${i === 4 || i === 5 ? pc(c[1](s)) : i === 7 || i === 8 ? digits(c[1](s)) : c[1](s)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>` : '<div class="card empty">Bu guruhda oʻquvchi yoʻq.</div>');
+  },
   async oquvchilar() {
     const [G, all] = await Promise.all([get('groups'), get('students' + (st.archived ? '?archived=1' : ''))]); cache = { G, S: all };
     if (!G.length) return head('Oʻquvchilar') + noGroups();
@@ -181,8 +226,12 @@ const VIEW = {
       <div class="head" style="margin:14px 0 0"><h2>Guruhlar</h2>${st.me.is_admin ? '<button data-a="groupNew">Guruh qoʻshish</button>' : ''}</div><div class="card">${G.map(g => `<div class="row"><div class="grow"><b>${esc(g.name)}</b><div class="mute sm">${[`${g.n} oʻquvchi`, g.days.map(d => WS[d]).join(' / '), g.time, g.teacher || 'ustoz biriktirilmagan'].filter(Boolean).map(esc).join(', ')}</div></div>${st.me.is_admin ? `<button data-a="groupEdit" data-id="${g.id}">Tahrirlash</button>` : ''}</div>`).join('')}</div></div>`;
   },
   async sozlamalar() {
-    const a = st.me.is_admin, [R, T] = await Promise.all([get('rules'), a ? get('teachers') : []]); cache.T = T;
+    const a = st.me.is_admin, [R, T, tg] = await Promise.all([get('rules'), a ? get('teachers') : [], get('tg')]); cache.T = T;
+    const bot = a ? `<div class="head" style="margin:10px 0 0"><h2>Telegram bot</h2></div><div class="card">${tg.bot ? `<div class="row"><div class="grow"><b>@${esc(tg.bot)}</b><div class="mute sm">Saytga ulangan</div></div><button class="link dan" data-a="tgOff">Uzish</button></div>
+      <div class="row"><div class="grow"><b>Ertalabki eslatma</b><div class="mute sm">Dars kuni soat 06:00 da ota-onalarga yuboriladi</div></div><button class="${tg.morning ? 'pri' : ''}" data-a="morning" data-v="${tg.morning ? '' : '1'}">${tg.morning ? 'Yoqilgan' : 'Oʻchirilgan'}</button></div>`
+      : '<div class="row"><div class="grow"><b>Ulanmagan</b><div class="mute sm">@BotFather bergan tokenni kiritasiz</div></div><button class="pri" data-a="tgOn">Botni ulash</button></div>'}</div>` : '';
     return head('Sozlamalar', esc(st.me.name)) + `<div class="stack"><div class="card row"><div class="grow"><b>Parol</b><div class="mute sm">Almashtirilsa, boshqa qurilmalardan chiqariladi</div></div><button data-a="pass">Almashtirish</button><button data-a="logout">Chiqish</button></div>
+      ${bot}
       ${a ? `<div class="head" style="margin:10px 0 0"><h2>Ustozlar</h2><button data-a="teacherNew">Ustoz qoʻshish</button></div><div class="card">${T.map(t => `<div class="row"><div class="grow"><b>${esc(t.name)}</b><div class="mute sm">${esc(t.login)}</div></div><span class="tag">${!t.active ? 'Oʻchirilgan' : t.is_admin ? 'Administrator' : 'Oʻz guruhlari'}</span>${t.id === st.me.id ? '' : `<button data-a="teacherEdit" data-id="${t.id}">Tahrirlash</button>`}</div>`).join('')}</div>` : ''}
       <div class="head" style="margin:10px 0 0"><h2>Avtomatik tangalar</h2>${a ? '<button data-a="rules">Oʻzgartirish</button>' : ''}</div><div class="card">${R.map(r => `<div class="row"><span class="grow">${esc(r.label)}</span><b class="num ${r.value < 0 ? 'red' : ''}">${signed(r.value)}</b></div>`).join('')}</div></div>`;
   },
@@ -327,7 +376,40 @@ document.addEventListener('focusin', e => {
 
 /* ---------- Amallar ---------- */
 const find = (L, id) => L.find(x => x.id === +id);
+/* Navbatda qolgan xabarlarni qism-qism yuboradi va natijani aytadi */
+async function sendAll(r) {
+  let { sent = 0, failed = 0, left = 0 } = r;
+  while (left > 0) {
+    toast(`Yuborilmoqda, ${left} ta qoldi`);
+    const x = await api('POST', 'tg/flush', {});
+    sent += x.sent; failed += x.failed;
+    if (x.left >= left) break;
+    left = x.left;
+  }
+  toast(`${sent} ta xabar yuborildi${failed ? `, ${failed} tasi yetib bormadi` : ''}`);
+}
+async function copy(text) { await navigator.clipboard.writeText(text); toast('Nusxalandi'); }
+function csv() {
+  const q = v => { let t = String(v ?? ''); if (/^[=+\-@]/.test(t)) t = "'" + t; return `"${t.replace(/"/g, '""')}"`; };
+  const rows = [['Oʻquvchi', ...REP.map(c => c[0])], ...cache.rep.map(s => [s.name, ...REP.map(c => c[1](s))])];
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob(['\ufeff' + rows.map(r => r.map(q).join(';')).join('\r\n')], { type: 'text/csv' }));
+  a.download = `hisobot-${st.month}.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
 const ACT = {
+  tab: b => { st.tab = b.dataset.v; return render(); },
+  kind: b => { st.kind = b.dataset.v; return render(); },
+  flush: async () => { await sendAll({ left: (await get('tg')).left }); return render(); },
+  sendSummary: b => confirmBox('Xabarlar yuborilsinmi?', `${b.textContent}. Yuborilgan xabarni qaytarib boʻlmaydi.`, async () => sendAll(await api('POST', 'summary', { group: st.group, day: st.day, kind: st.kind })), 'Yuborish'),
+  copy: b => copy(find(cache.sum, b.dataset.id).text),
+  tpl: b => { $('#msg textarea').value = TPL[+b.dataset.v][1]; },
+  link: b => copy(`https://t.me/${cache.bot}?start=p_${find(cache.par, b.dataset.id).code}`),
+  unlink: b => confirmBox('Ota-ona uzilsinmi?', 'Unga xabar bormaydi. Havola orqali qayta ulanishi mumkin.', () => api('DELETE', 'parents/' + b.dataset.id), 'Uzish'),
+  hwDel: b => confirmBox('Vazifa oʻchirilsinmi?', 'Roʻyxatdan oʻchadi. Ota-onalarga yuborilgan xabar Telegramda qoladi.', () => api('DELETE', 'homework/' + b.dataset.id), 'Oʻchirish'),
+  csv,
+  tgOn: () => form('Telegram botni ulash', '<p class="sm mute">Bot shu saytga ulangach, eski ilova undan ota-onalarning xabarini qabul qila olmay qoladi.</p><label>Bot tokeni<input name="token" type="password" required autocomplete="off"></label>', async f => { await api('PUT', 'tg', { token: f.get('token') }); toast('Bot ulandi'); }, 'Ulash'),
+  tgOff: () => confirmBox('Bot uzilsinmi?', 'Sayt xabar yubormaydi va yangi ota-onalarni ulamaydi.', () => api('DELETE', 'tg'), 'Uzish'),
+  morning: async b => { await api('PUT', 'tg/morning', { on: !!b.dataset.v }); return render(); },
   openDay: b => { st.group = +b.dataset.id; st.month = st.today.slice(0, 7); location.hash = 'jurnal'; },
   group: b => { st.group = +b.dataset.id; return render(); },
   setmon: b => { st.month = b.dataset.v; return render(); },
@@ -366,6 +448,7 @@ document.addEventListener('change', e => {
   if (c === 'grade') return saveGrade(e.target);
   if (c === 'lesson') return saveLesson(e.target);
   if (c === 'group') st.group = +v || null;
+  if (c === 'day') st.day = v;
   render();
 });
 document.addEventListener('submit', async e => {
@@ -373,6 +456,19 @@ document.addEventListener('submit', async e => {
   e.preventDefault(); const b = $('.pri', f), d = new FormData(f); b.disabled = true;
   try { await api('PUT', 'schedule', { group_id: cache.plan.id, from: d.get('from'), days: d.getAll('days').map(Number) }); toast('Jadval saqlandi'); await render(); }
   catch (x) { $('.err', f).textContent = x.message; b.disabled = false; }
+});
+
+// Vazifa va xabar shakllari
+document.addEventListener('submit', async e => {
+  const f = e.target; if (f.id !== 'hw' && f.id !== 'msg') return;
+  e.preventDefault(); const b = $('.pri', f), d = new FormData(f); b.disabled = true; $('.err', f).textContent = '';
+  const fail = x => { $('.err', f).textContent = x.message; b.disabled = false; };
+  try {
+    if (f.id === 'hw') { d.set('group_id', st.group); const r = await api('POST', 'homework', d); await render(); if (r.total) await sendAll(r); else toast('Saqlandi'); return; }
+    const to = f.elements.to.selectedOptions[0].textContent;
+    confirmBox('Xabar yuborilsinmi?', `${to}. Yuborilgan xabarni qaytarib boʻlmaydi.`, async () => { await sendAll(await api('POST', 'message', Object.fromEntries(d))); f.reset(); }, 'Yuborish');
+    b.disabled = false;
+  } catch (x) { fail(x); }
 });
 
 // Enter bosilganda keyingi oʻquvchining shu katagiga oʻtadi
