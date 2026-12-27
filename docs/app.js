@@ -8,7 +8,8 @@ const wd = d => new Date(d + 'T00:00:00Z').getUTCDay();
 const dayName = d => `${+d.slice(8)}-${MON[+d.slice(5, 7) - 1]}`;
 const cap = s => s[0].toUpperCase() + s.slice(1);
 const monName = m => `${cap(MON[+m.slice(5) - 1])} ${m.slice(0, 4)}`;
-const money = n => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ' ') + ' soʻm';
+const digits = n => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+const money = n => digits(n) + ' soʻm';
 const signed = n => (n > 0 ? '+' : n < 0 ? '−' : '') + Math.abs(n);
 const shiftDay = (d, n) => new Date(Date.parse(d + 'T00:00:00Z') + n * 864e5).toISOString().slice(0, 10);
 const shiftMon = (m, n) => new Date(Date.UTC(+m.slice(0, 4), +m.slice(5) - 1 + n, 1)).toISOString().slice(0, 7);
@@ -124,11 +125,10 @@ const VIEW = {
       return `<td class="day ${now(d)}"><button class="cell" data-a="cell" data-id="${s.id}" data-v="${d}" aria-label="${who}: ${x ? STATUS[x][0] : 'belgilanmagan'}" ${off}>${mkHtml(x)}</button></td>` +
         ['cw', 'hw'].map(k => `<td class="gc ${now(d)}"><input class="gr" type="number" inputmode="numeric" min="0" max="${l[k + '_max'] ?? ''}" step="1" value="${s[k][d] ?? ''}" data-c="grade" data-id="${s.id}" data-day="${d}" data-k="${k}" enterkeyhint="next" aria-label="${who}, ${k.toUpperCase()}" ${off}></td>`).join('');
     };
-    return head('Jurnal', 'Davomat, CW (sinf ishi) va HW (uy vazifasi)') +
+    return head('Jurnal') +
       `<div class="chips" role="group" aria-label="Guruh">${G.map(x => chip('group', `data-id="${x.id}"`, x.id === g.id, esc(x.name))).join('')}</div>` +
       `<div class="chips" role="group" aria-label="Oy">${schoolMonths().map(x => chip('setmon', `data-v="${x}"`, x === m, cap(MON[+x.slice(5) - 1]))).join('')}</div>` + (days.length && r.students.length ?
-      legend() + '<p class="mute sm hint">Katakni bossangiz belgi almashadi. Sichqonchaning oʻng tugmasi 0, 1, 2, 3 ustunini ochadi.</p>' +
-      `<p class="total">Guruhning ${MON[+m.slice(5) - 1]} oyidagi oʻrtacha koʻrsatkichi: <span>CW <b data-stat="cw"></b></span><span>HW <b data-stat="hw"></b></span></p>` +
+      legend() +
       `<div class="card scroll" data-key="${g.id}-${m}"><table class="reg num"><thead><tr><th class="nm" rowspan="2">Oʻquvchi</th>${days.map(top).join('')}<th rowspan="2" class="day">Keldi</th><th rowspan="2">Kelmadi</th><th rowspan="2" class="day">CW<br>oʻrtacha</th><th rowspan="2">HW<br>oʻrtacha</th></tr><tr>${days.map(sub).join('')}</tr></thead><tbody>${r.students.map(s => { const v = Object.values(s.marks), no = v.filter(x => x === 'y').length;
         return `<tr><td class="nm">${esc(s.name)}</td>${days.map(d => cells(s, d)).join('')}<td class="day came"><b>${v.length - no}</b></td><td class="miss ${no ? 'red' : ''}"><b>${no}</b></td><td class="day"><b data-stat="cw" data-id="${s.id}"></b></td><td><b data-stat="hw" data-id="${s.id}"></b></td></tr>`; }).join('')}</tbody><tfoot><tr><td class="nm">Guruh oʻrtachasi</td>${days.map(d => `<td class="day"></td><td><b data-stat="cw" data-day="${d}"></b></td><td><b data-stat="hw" data-day="${d}"></b></td>`).join('')}<td class="day"></td><td></td><td class="day"><b data-stat="cw"></b></td><td><b data-stat="hw"></b></td></tr></tfoot></table></div>`
       : `<div class="card empty">${r.students.length ? 'Bu oyda dars yoʻq.' : 'Bu guruhda oʻquvchi yoʻq.<br><button class="pri" data-a="studentNew">Oʻquvchi qoʻshish</button>'}</div>`);
@@ -140,10 +140,20 @@ const VIEW = {
       return `<div class="row"><b class="num mute" style="width:30px">${p}</b><div class="grow"><b>${esc(s.name)}</b><div class="mute sm">${esc(s.group_name)}</div></div><span class="coin num">${s.coins}</span><button data-a="history" data-id="${s.id}" data-n="${esc(s.name)}">Tarixi</button>${st.month === st.today.slice(0, 7) ? `<button data-a="bonus" data-id="${s.id}" data-n="${esc(s.name)}">Bonus, jarima</button>` : ''}</div>`; }).join('') || '<div class="empty">Oʻquvchi yoʻq.</div>'}</div>`;
   },
   async tolov() {
-    const [G, all] = await Promise.all([get('groups'), get('payments?month=' + st.month)]); if (!G.length) return head('Toʻlov') + noGroups();
-    const L = inGroup(all), exp = L.reduce((a, s) => a + s.fee, 0), got = L.reduce((a, s) => a + s.paid, 0); cache.pay = L;
-    return head('Toʻlov', `<span class="num">${money(got)} yigʻildi, reja ${money(exp)}</span>`, groupSel(G, true) + monthNav()) + `<div class="card">${L.map(s => { const rest = Math.max(0, s.fee - s.paid);
-      return `<div class="row"><div class="grow"><b>${esc(s.name)}</b><div class="mute sm num">${esc(s.group_name)}${s.fee ? `, oyligi ${money(s.fee)}` : ', oylik toʻlov yozilmagan'}</div></div><span class="num ${rest ? 'red' : 'ok'}">${rest ? `Qoldi ${money(rest)}` : s.fee ? 'Toʻlangan' : ''}</span>${s.paid ? `<button data-a="payList" data-id="${s.id}">Yozuvlar</button>` : ''}${rest ? `<button class="pri" data-a="pay" data-id="${s.id}">Toʻlov yozish</button>` : ''}</div>`; }).join('') || '<div class="empty">Oʻquvchi yoʻq.</div>'}</div>`;
+    const G = await get('groups'); if (!G.length) return head('Toʻlov') + noGroups();
+    if (!G.some(g => g.id === st.group)) st.group = G[0].id;
+    const months = schoolMonths(), R = await Promise.all(months.map(m => get('payments?month=' + m))), by = new Map();
+    R.forEach((L, i) => { for (const s of L) { if (s.group_id !== st.group) continue; if (!by.has(s.id)) by.set(s.id, { ...s, m: {} }); by.get(s.id).m[months[i]] = { paid: s.paid, payments: s.payments }; } });
+    const L = [...by.values()].sort((a, b) => a.name.localeCompare(b.name)); cache.pay = L;
+    const now = m => m === st.today.slice(0, 7) ? 'now' : '';
+    const sum = (list, m) => list.reduce((a, s) => a + (s.m[m]?.paid || 0), 0);
+    const cell = (s, m) => {
+      const paid = s.m[m]?.paid || 0, rest = Math.max(0, s.fee - paid), cls = !paid ? '' : rest ? 'part' : 'full';
+      return `<td class="${now(m)}"><button class="pc ${cls}" data-a="payCell" data-id="${s.id}" data-v="${m}" aria-label="${esc(s.name)}, ${monName(m)}: ${paid ? money(paid) : 'toʻlov yoʻq'}">${paid ? `<b>${digits(paid)}</b>${rest ? `<span>qoldi ${digits(rest)}</span>` : ''}` : '<span class="mute">·</span>'}</button></td>`;
+    };
+    return head('Toʻlov') + `<div class="chips" role="group" aria-label="Guruh">${G.map(x => chip('group', `data-id="${x.id}"`, x.id === st.group, esc(x.name))).join('')}</div>` + (L.length ?
+      `<div class="card scroll" data-key="pay-${st.group}"><table class="reg num"><thead><tr><th class="nm">Oʻquvchi</th>${months.map(m => `<th class="${now(m)}">${cap(MON[+m.slice(5) - 1])}<br><span class="sm">${m.slice(0, 4)}</span></th>`).join('')}<th class="day">Jami</th></tr></thead><tbody>${L.map(s => `<tr><td class="nm">${esc(s.name)}${s.archived ? ' <span class="tag">arxiv</span>' : ''}<div class="mute sm">${s.fee ? digits(s.fee) : 'oylik yozilmagan'}</div></td>${months.map(m => cell(s, m)).join('')}<td class="day"><b>${digits(months.reduce((a, m) => a + (s.m[m]?.paid || 0), 0))}</b></td></tr>`).join('')}</tbody><tfoot><tr><td class="nm">Yigʻildi</td>${months.map(m => `<td class="${now(m)}">${digits(sum(L, m))}</td>`).join('')}<td class="day">${digits(months.reduce((a, m) => a + sum(L, m), 0))}</td></tr></tfoot></table></div>`
+      : '<div class="card empty">Bu guruhda oʻquvchi yoʻq.</div>');
   },
   async oquvchilar() {
     const [G, all] = await Promise.all([get('groups'), get('students' + (st.archived ? '?archived=1' : ''))]); cache = { G, S: all };
@@ -310,8 +320,11 @@ const ACT = {
   bonus: b => form(b.dataset.n, `<label>Tanga soni (jarima uchun minus bilan)<input name="n" type="number" step="1" required placeholder="20 yoki -10"></label><label>Sababi<input name="reason" maxlength="120" placeholder="Olimpiadada 1-oʻrin"></label>`, async f => { await api('POST', 'coins', { student_id: +b.dataset.id, n: +f.get('n'), reason: f.get('reason') }); toast('Tanga yozildi'); }),
   history: async b => { const L = await get(`students/${b.dataset.id}/coins?month=${st.month}`); dlg.innerHTML = `<div class="stack"><h2>${esc(b.dataset.n)}, ${monName(st.month)}</h2><div>${L.map(c => `<div class="row" style="padding-inline:0"><div class="grow">${esc(c.reason)}<div class="mute sm">${dayName(c.day)}</div></div><b class="num ${c.n < 0 ? 'red' : ''}">${signed(c.n)}</b>${c.manual ? `<button class="link dan" data-a="coinDel" data-id="${c.id}">Oʻchirish</button>` : ''}</div>`).join('') || '<p class="mute">Bu oyda tanga yoʻq.</p>'}</div><div class="acts"><button data-close>Yopish</button></div></div>`; dlg.showModal(); },
   coinDel: async b => { await api('DELETE', 'coins/' + b.dataset.id); dlg.close(); toast('Oʻchirildi'); return render(); },
-  pay: b => { const s = find(cache.pay, b.dataset.id), rest = s.fee - s.paid; form(`${s.name}, ${monName(st.month)}`, `<label>Summa, soʻm<input name="amount" type="number" min="1" step="1" inputmode="numeric" required value="${rest}"></label><p class="sm mute">Qoldiq: ${money(rest)}</p>`, async f => { await api('POST', 'payments', { student_id: s.id, month: st.month, amount: +f.get('amount') }); toast('Toʻlov yozildi'); }, 'Toʻlovni yozish'); },
-  payList: b => { const s = find(cache.pay, b.dataset.id); dlg.innerHTML = `<div class="stack"><h2>${esc(s.name)}, ${monName(st.month)}</h2><div>${s.payments.map(p => `<div class="row" style="padding-inline:0"><div class="grow num">${money(p.amount)}<div class="mute sm">${dayName(p.day)}</div></div><button class="link dan" data-a="payDel" data-id="${p.id}">Oʻchirish</button></div>`).join('')}</div><div class="acts"><button data-close>Yopish</button></div></div>`; dlg.showModal(); },
+  payCell: b => { const s = find(cache.pay, b.dataset.id), m = b.dataset.v, c = s.m[m]; if (!c?.payments.length) return ACT.pay(b);
+    const rest = Math.max(0, s.fee - c.paid);
+    dlg.innerHTML = `<div class="stack"><h2>${esc(s.name)}, ${monName(m)}</h2><div>${c.payments.map(p => `<div class="row" style="padding-inline:0"><div class="grow num">${money(p.amount)}<div class="mute sm">${dayName(p.day)}</div></div><button class="link dan" data-a="payDel" data-id="${p.id}">Oʻchirish</button></div>`).join('')}</div><div class="acts"><button data-a="pay" data-id="${s.id}" data-v="${m}">${rest ? 'Qoldiqni toʻlash' : 'Yana toʻlov'}</button><button data-close>Yopish</button></div></div>`; dlg.showModal(); },
+  pay: b => { const s = find(cache.pay, b.dataset.id), m = b.dataset.v, rest = Math.max(0, s.fee - (s.m[m]?.paid || 0)); if (dlg.open) dlg.close();
+    form(`${s.name}, ${monName(m)}`, `<label>Summa, soʻm<input name="amount" type="number" min="1" step="1" inputmode="numeric" required value="${rest || ''}"></label>${rest ? `<p class="sm mute">Qoldiq: ${money(rest)}</p>` : ''}`, async f => { await api('POST', 'payments', { student_id: s.id, month: m, amount: +f.get('amount') }); toast('Toʻlov yozildi'); }, 'Toʻlovni yozish'); },
   payDel: b => { dlg.close(); confirmBox('Toʻlov oʻchirilsinmi?', 'Shu toʻlov uchun berilgan tanga ham qayta hisoblanadi.', async () => { await api('DELETE', 'payments/' + b.dataset.id); toast('Oʻchirildi'); }, 'Oʻchirish'); },
   arch: () => { st.archived = !st.archived; return render(); },
   studentNew: async () => { cache.G = await get('groups'); studentForm(); }, studentEdit: b => studentForm(find(cache.S, b.dataset.id)),
