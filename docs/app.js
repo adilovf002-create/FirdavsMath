@@ -67,6 +67,27 @@ const page = () => { const h = location.hash.slice(1).replace('davomat', 'jurnal
 const head = (t, sub, right = '') => `<div class="head"><div><h1>${t}</h1>${sub ? `<p class="mute">${sub}</p>` : ''}</div><div class="bar">${right}</div></div>`;
 const monthNav = () => `<span class="nav"><button data-a="mon" data-v="-1" aria-label="Oldingi oy">‹</button><b>${monName(st.month)}</b><button data-a="mon" data-v="1" aria-label="Keyingi oy" ${st.month >= st.today.slice(0, 7) ? 'disabled' : ''}>›</button></span>`;
 const groupSel = (G, all) => `<select data-c="group" aria-label="Guruh">${all ? '<option value="">Barcha guruhlar</option>' : ''}${G.map(g => `<option value="${g.id}" ${g.id === st.group ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select>`;
+/* Oʻquv yili: sentyabrdan iyungacha */
+function schoolMonths() {
+  const y = +st.today.slice(0, 4), m = +st.today.slice(5, 7), y0 = m >= 9 ? y : y - 1;
+  const L = [9, 10, 11, 12, 1, 2, 3, 4, 5, 6].map(n => `${n >= 9 ? y0 : y0 + 1}-${String(n).padStart(2, '0')}`);
+  if (m === 7 || m === 8) L.push(st.today.slice(0, 7));
+  return L;
+}
+const chip = (act, attr, on, text) => `<button class="chip" data-a="${act}" ${attr} aria-pressed="${on}">${text}</button>`;
+/* Oʻrtacha foiz: qoʻyilgan baholar yigʻindisi / ularning maksimal yigʻindisi */
+function percent(students, k) {
+  let got = 0, max = 0;
+  for (const s of students) for (const [d, x] of Object.entries(s[k])) { const m = cache.j.lessons[d]?.[k + '_max']; if (m) { got += x; max += m; } }
+  return max ? Math.round(got / max * 100) + '%' : '—';
+}
+function updateStats() {
+  if (!$('main [data-stat]')) return;
+  for (const e of document.querySelectorAll('main [data-stat]')) {
+    const id = +e.dataset.id;
+    e.textContent = percent(id ? cache.j.students.filter(s => s.id === id) : cache.j.students, e.dataset.stat);
+  }
+}
 const inGroup = L => st.group ? L.filter(x => x.group_id === st.group) : L;
 const noGroups = () => `<div class="card empty">${st.me.is_admin ? 'Hali guruh yoʻq.<br><button class="pri" data-a="groupNew">Birinchi guruhni qoʻshish</button>' : 'Sizga hali guruh biriktirilmagan. Administratorga ayting.'}</div>`;
 let cache = {};
@@ -105,10 +126,13 @@ const VIEW = {
           ? `<input class="gr" type="number" inputmode="numeric" min="0" max="${l[k + '_max']}" step="1" value="${s[k][d] ?? ''}" data-c="grade" data-id="${s.id}" data-day="${d}" data-k="${k}" aria-label="${who}, ${k.toUpperCase()}" ${off}>`
           : `<button class="cell wide" data-a="lesson" data-v="${d}" aria-label="${k.toUpperCase()}: avval maksimal bahoni kiriting" ${off}><span class="mute">·</span></button>`}</td>`).join('');
     };
-    return head('Jurnal', 'Davomat, CW (sinf ishi) va HW (uy vazifasi)', groupSel(G) + monthNav()) + (days.length && r.students.length ?
-      legend() + '<p class="mute sm" style="margin:-4px 0 12px">Katakni bossangiz belgi almashadi. Sichqonchaning oʻng tugmasi 0, 1, 2, 3 ustunini ochadi.</p>' +
-      `<div class="card scroll" data-key="${g.id}-${m}"><table class="reg num"><thead><tr><th class="nm" rowspan="2">Oʻquvchi</th>${days.map(top).join('')}<th rowspan="2" class="day">Keldi</th><th rowspan="2">Kelmadi</th></tr><tr>${days.map(sub).join('')}</tr></thead><tbody>${r.students.map(s => { const v = Object.values(s.marks), no = v.filter(x => x === 'y').length;
-        return `<tr><td class="nm">${esc(s.name)}</td>${days.map(d => cells(s, d)).join('')}<td class="day"><b>${v.length - no}</b></td><td class="${no ? 'red' : ''}"><b>${no}</b></td></tr>`; }).join('')}</tbody></table></div><div class="room"></div>`
+    return head('Jurnal', 'Davomat, CW (sinf ishi) va HW (uy vazifasi)') +
+      `<div class="chips" role="group" aria-label="Guruh">${G.map(x => chip('group', `data-id="${x.id}"`, x.id === g.id, esc(x.name))).join('')}</div>` +
+      `<div class="chips" role="group" aria-label="Oy">${schoolMonths().map(x => chip('setmon', `data-v="${x}"`, x === m, cap(MON[+x.slice(5) - 1]))).join('')}</div>` + (days.length && r.students.length ?
+      legend() + '<p class="mute sm hint">Katakni bossangiz belgi almashadi. Sichqonchaning oʻng tugmasi 0, 1, 2, 3 ustunini ochadi.</p>' +
+      `<p class="total">Guruhning ${MON[+m.slice(5) - 1]} oyidagi oʻrtacha koʻrsatkichi: <span>CW <b data-stat="cw"></b></span><span>HW <b data-stat="hw"></b></span></p>` +
+      `<div class="card scroll" data-key="${g.id}-${m}"><table class="reg num"><thead><tr><th class="nm" rowspan="2">Oʻquvchi</th>${days.map(top).join('')}<th rowspan="2" class="day">Keldi</th><th rowspan="2">Kelmadi</th><th rowspan="2" class="day">CW<br>oʻrtacha</th><th rowspan="2">HW<br>oʻrtacha</th></tr><tr>${days.map(sub).join('')}</tr></thead><tbody>${r.students.map(s => { const v = Object.values(s.marks), no = v.filter(x => x === 'y').length;
+        return `<tr><td class="nm">${esc(s.name)}</td>${days.map(d => cells(s, d)).join('')}<td class="day came"><b>${v.length - no}</b></td><td class="miss ${no ? 'red' : ''}"><b>${no}</b></td><td class="day"><b data-stat="cw" data-id="${s.id}"></b></td><td><b data-stat="hw" data-id="${s.id}"></b></td></tr>`; }).join('')}</tbody><tfoot><tr><td class="nm">Guruh oʻrtachasi</td>${days.map(() => '<td class="day"></td><td></td><td></td>').join('')}<td class="day"></td><td></td><td class="day"><b data-stat="cw"></b></td><td><b data-stat="hw"></b></td></tr></tfoot></table></div>`
       : `<div class="card empty">${r.students.length ? 'Bu oyda dars yoʻq.' : 'Bu guruhda oʻquvchi yoʻq.<br><button class="pri" data-a="studentNew">Oʻquvchi qoʻshish</button>'}</div>`);
   },
   async tangalar() {
@@ -176,9 +200,9 @@ function setMark(id, day, status) {
     cell.innerHTML = mkHtml(status);
     cell.setAttribute('aria-label', `${s.name}, ${dayName(day)}: ${status ? STATUS[status][0] : 'belgilanmagan'}`);
     const v = Object.values(s.marks), no = v.filter(x => x === 'y').length, row = cell.closest('tr');
-    row.cells[row.cells.length - 2].innerHTML = `<b>${v.length - no}</b>`;
-    row.cells[row.cells.length - 1].innerHTML = `<b>${no}</b>`;
-    row.cells[row.cells.length - 1].className = no ? 'red' : '';
+    $('.came', row).innerHTML = `<b>${v.length - no}</b>`;
+    $('.miss', row).innerHTML = `<b>${no}</b>`;
+    $('.miss', row).classList.toggle('red', !!no);
     const all = $(`main [data-a="allK"][data-v="${day}"]`);
     if (all) all.disabled = !cache.j.students.some(x => !x.archived && !x.marks[day]);
   }
@@ -197,7 +221,7 @@ const pick = document.body.appendChild(Object.assign(document.createElement('div
 pick.setAttribute('role', 'group'); pick.setAttribute('aria-label', 'Davomat');
 let anchor = '', swallow = null;
 const pickOpen = () => pick.matches(':popover-open');
-const closePick = () => { if (pickOpen()) pick.hidePopover(); };
+const closePick = () => { if (pickOpen()) pick.hidePopover(); document.body.style.paddingBottom = ''; };
 function placePick() {
   const cell = pickOpen() && $(anchor); if (!cell) return;
   const c = cell.getBoundingClientRect(), w = pick.offsetWidth;
@@ -208,10 +232,12 @@ function pickBox(cell) {
   const id = +cell.dataset.id, day = cell.dataset.v, cur = studentOf(id)?.marks[day];
   anchor = `main [data-a="cell"][data-id="${id}"][data-v="${day}"]`;
   pick.innerHTML = ['y', 'k', 'l', 'v'].map(k => `<button class="mk ${k}" data-a="mark" data-id="${id}" data-day="${day}" data-v="${cur === k ? '' : k}" aria-pressed="${cur === k}" aria-label="${STATUS[k][1]}: ${STATUS[k][0]}" title="${STATUS[k][0]}">${STATUS[k][1]}</button>`).join('');
+  document.body.style.paddingBottom = '';
   if (!pickOpen()) pick.showPopover();
-  // Ustun doim pastdan chiqadi; joy yetmasa, sahifa biroz suriladi
-  const need = cell.getBoundingClientRect().bottom + 8 + pick.offsetHeight - innerHeight;
-  if (need > 0) scrollBy({ top: need, behavior: 'instant' });
+  // Ustun doim pastdan chiqadi; joy yetmasa, avval jadval, keyin sahifa suriladi
+  const need = () => cell.getBoundingClientRect().bottom + 8 + pick.offsetHeight - innerHeight;
+  if (need() > 0) cell.closest('.scroll').scrollTop += need();
+  if (need() > 0) { document.body.style.paddingBottom = need() + 'px'; scrollBy({ top: need(), behavior: 'instant' }); }
   placePick();
 }
 document.addEventListener('contextmenu', e => {
@@ -241,6 +267,8 @@ async function saveGrade(x) {
     if (x.validity.badInput) throw new Error('Faqat son kiriting');
     await api('PUT', 'grade', { student_id: +x.dataset.id, day: x.dataset.day, kind: x.dataset.k, score });
     x.defaultValue = x.value;
+    const s = studentOf(+x.dataset.id), map = s?.[x.dataset.k];
+    if (map) { if (score === null) delete map[x.dataset.day]; else map[x.dataset.day] = score; updateStats(); }
   } catch (e) { x.value = x.defaultValue; toast(e.message); }
 }
 
@@ -248,6 +276,8 @@ async function saveGrade(x) {
 const find = (L, id) => L.find(x => x.id === +id);
 const ACT = {
   openDay: b => { st.group = +b.dataset.id; st.month = st.today.slice(0, 7); location.hash = 'jurnal'; },
+  group: b => { st.group = +b.dataset.id; return render(); },
+  setmon: b => { st.month = b.dataset.v; return render(); },
   cell: b => { if (swallow === b) { swallow = null; return; } closePick(); setMark(+b.dataset.id, b.dataset.v, nextMark(+b.dataset.id, b.dataset.v)); },
   lesson: b => lessonForm(b.dataset.v),
   mon: b => { st.month = shiftMon(st.month, +b.dataset.v); return render(); },
@@ -301,11 +331,12 @@ async function render() {
   try {
     const h = await VIEW[p]();
     if (n !== seq) return;
-    const old = $('main .scroll'), pos = old && [old.dataset.key, old.scrollLeft];
+    const old = $('main .scroll'), pos = old && [old.dataset.key, old.scrollLeft, old.scrollTop];
     const f = document.activeElement?.dataset, sel = f?.a && f.id ? `main [data-a="${f.a}"][data-id="${f.id}"]${f.v ? `[data-v="${f.v}"]` : ''}` : '';
-    $('main').innerHTML = h;
+    $('main').innerHTML = h; $('main').className = p; closePick(); updateStats();
     const box = $('main .scroll');
-    if (box) { if (pos && pos[0] === box.dataset.key) box.scrollLeft = pos[1]; else { const t = $('th.now', box); if (t) box.scrollLeft = Math.min(t.offsetLeft + t.offsetWidth - box.clientWidth + 8, t.offsetLeft - $('th.nm', box).offsetWidth); } }
+    if (box) { box.style.setProperty('--row1', $('thead tr', box).offsetHeight + 'px'); if (pos && pos[0] === box.dataset.key) { box.scrollLeft = pos[1]; box.scrollTop = pos[2]; } else { const t = $('th.now', box); if (t) box.scrollLeft = Math.min(t.offsetLeft + t.offsetWidth - box.clientWidth + 8, t.offsetLeft - $('th.nm', box).offsetWidth); } }
+    for (const c of document.querySelectorAll('main .chips [aria-pressed="true"]')) c.parentElement.scrollLeft = c.offsetLeft - c.parentElement.offsetLeft - 40;
     if (sel) $(sel)?.focus({ preventScroll: true });
   } catch (x) { if (n === seq && st.me) $('main').innerHTML = `<div class="card empty">${esc(x.message)}<br><button data-a="retry">Qayta urinish</button></div>`; }
 }
