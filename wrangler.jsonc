@@ -2,9 +2,11 @@
   "name": "firdavsmath-api",
   "main": "worker/index.js",
   "compatibility_date": "2026-12-01",
-  "d1_databases": [{ "binding": "DB", "database_name": "firdavsmath", "migrations_dir": "worker/migrations" }],
+  "d1_databases": [{ "binding": "DB", "database_name": "firdavsmath", "database_id": "9f1dca43-04c8-4871-8de0-d4addbbbb7bc", "migrations_dir": "worker/migrations" }],
   // Sayt ochiladigan manzil: API faqat shu manzildagi sahifaga javob beradi
   "vars": { "SITE_ORIGIN": "https://adilovf002-create.github.io" },
+  "preview_urls": false,
+  "observability": { "enabled": true },
   // Har kuni Toshkent vaqti bilan 00:10 da
   "triggers": { "crons": ["10 19 * * *"] }
 }

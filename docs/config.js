@@ -1,2 +1,2 @@
 // Cloudflare'dagi server manzili
-export const API = '';
+export const API = 'https://firdavsmath-api.firdavsmath.workers.dev';
