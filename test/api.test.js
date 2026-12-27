@@ -198,3 +198,15 @@ test('telegram: ulash, ota-ona, yakun, xabar, vazifa va hisobot', async () => {
   const r = (await a('GET', `/api/report?group=${g}&month=${M}`)).body[0];
   assert.deepEqual([r.k, r.y, r.cw, r.paid], [1, 0, null, 0]);
 });
+
+test('ish reja: faqat oʻz guruhi, mavzu yakunda koʻrinadi', async () => {
+  const { a, u, g1, s1 } = await setup();
+  assert.equal((await u('PUT', '/api/plan', { group_id: g1, items: [] })).code, 404);
+  assert.equal((await a('PUT', '/api/plan', { group_id: g1, items: [{ t: ' ' }] })).code, 400);
+  assert.equal((await a('PUT', '/api/plan', { group_id: g1, items: [{ t: 'Kasrlar', d: D }, { t: 'Foiz', d: 'x' }] })).code, 200);
+  assert.deepEqual((await a('GET', '/api/plan?group=' + g1)).body, [{ t: 'Kasrlar', d: D }, { t: 'Foiz', d: '' }]);
+  await a('PUT', '/api/attendance', { student_id: s1, day: D, status: 'k' });
+  const text = (await a('GET', `/api/summary?group=${g1}&day=${D}&kind=day`)).body[0].text;
+  assert.match(text, /mavzu: Kasrlar/);
+  assert.match(text, /qoldiq 100 soʻm/);
+});

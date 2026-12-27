@@ -374,11 +374,29 @@ async function deliver(c, list) {
 }
 
 /* ---------- Yakun va xabarlar ---------- */
+/* Ish reja: guruhning mavzulari roʻyxati, d — mavzu oʻtilgan sana */
+const planOf = async (c, gid) => JSON.parse(await c.q('SELECT value FROM settings WHERE key=?', 'plan:' + gid).first('value') || '[]');
+on('GET', 'plan', 'user', async c => planOf(c, (await c.group(c.query.group)).id));
+on('PUT', 'plan', 'user', async c => {
+  const g = await c.group(c.body.group_id), items = c.body.items;
+  if (!Array.isArray(items) || items.length > 300) throw new Bad('Ish rejada 300 tagacha mavzu boʻlsin');
+  await setSetting(c, 'plan:' + g.id, JSON.stringify(items.map(x => ({ t: str(x?.t, 200, 'Mavzu'), d: isDay(x?.d) ? x.d : '' }))));
+  return OK;
+});
+
 async function summary(c, q) {
   const g = await c.group(q.group), to = pastDay(q.day), week = q.kind === 'week';
   const monday = new Date(Date.parse(to + 'T00:00:00Z') - ((weekday(to) + 6) % 7) * 864e5).toISOString().slice(0, 10);
   const from = week ? monday : to;
-  return (await stats(c, g.id, from, to)).map(s => ({ id: s.id, name: s.name, text: week ? weekText(s, from, to) : dayText(s, to, g.name) }));
+  const topics = (await planOf(c, g.id)).filter(x => x.d >= from && x.d <= to).map(x => x.t).join('; ');
+  const paid = await c.all('SELECT p.student_id, sum(p.amount) sum FROM payments p JOIN students s ON s.id=p.student_id WHERE s.group_id=? AND p.month=? GROUP BY p.student_id', g.id, to.slice(0, 7));
+  return (await stats(c, g.id, from, to)).map(s => {
+    let text = week ? weekText(s, from, to) : dayText(s, to, g.name);
+    const rest = s.fee - (paid.find(p => p.student_id === s.id)?.sum || 0);
+    if (text && topics) text += `\n📖 Oʻtilgan mavzu: ${topics}`;
+    if (text && s.fee > 0) text += `\n💰 Shu oy toʻlovi: ${rest > 0 ? 'qoldiq ' + rest.toLocaleString('ru-RU') + ' soʻm' : 'toʻliq toʻlangan'}`;
+    return { id: s.id, name: s.name, text };
+  });
 }
 on('GET', 'summary', 'user', async c => { const list = await summary(c, c.query), p = await chats(c); return list.map(s => ({ ...s, parents: p[s.id]?.length || 0 })); });
 on('POST', 'summary', 'user', async c => {

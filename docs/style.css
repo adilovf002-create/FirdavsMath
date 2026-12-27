@@ -82,3 +82,4 @@ main{padding:20px 14px calc(92px + env(safe-area-inset-bottom))}#toast{bottom:92
 textarea{width:100%;font:inherit;color:var(--ink);padding:10px 12px;border:1px solid var(--line);border-radius:9px;background:var(--card);resize:vertical}label>textarea{font-size:16px}
 .narrow{max-width:640px}.pre{white-space:pre-line;overflow-wrap:anywhere}.row.top{align-items:flex-start}.row .aside{display:grid;gap:6px;justify-items:end}.note{margin-bottom:12px;font-size:14px}.note a{color:var(--blue)}
 @media(max-width:760px){.shell>.side{overflow-x:auto;justify-content:flex-start;scrollbar-width:none}.shell>.side a{flex:1 0 64px}.row.top>.grow{flex-basis:100%}.row .aside{display:flex;align-items:center}}
+.row .no{width:28px}.row.done .pre{color:var(--mute);text-decoration:line-through}

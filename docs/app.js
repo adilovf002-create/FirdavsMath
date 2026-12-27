@@ -69,12 +69,13 @@ dlg.addEventListener('click', e => { if (e.target === dlg || e.target.closest('[
 
 /* ---------- Sahifalar ---------- */
 const I = {
+  reja: '<path d="M8 6h12M8 12h12M8 18h12"/><path d="M3.5 6h.01M3.5 12h.01M3.5 18h.01"/>',
   jadval: '<rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/>',
   bugun: '<path d="M4 11l8-7 8 7v9H4z"/><path d="M10 20v-6h4v6"/>', jurnal: '<path d="M9 11l3 3 8-8"/><path d="M20 12v8H4V4h10"/>',
   tangalar: '<circle cx="12" cy="12" r="8.5"/><path d="M12 8v8M9.5 10h5M9.5 14h5"/>', tolov: '<rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10.5h18M7 15h3"/>',
   oquvchilar: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.6 3.4-5.5 6.5-5.5s5.7 1.9 6.5 5.5M16 4.8a3.5 3.5 0 0 1 0 6.6M18 15c2 .7 3.1 2.4 3.5 5"/>', xabarlar: '<path d="M4 5h16v11H9l-5 4z"/><path d="M8 9h8M8 12h5"/>', hisobot: '<path d="M4 20h16"/><path d="M7 20v-7M12 20V5M17 20v-10"/>', sozlamalar: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
 };
-const PAGES = [['bugun', 'Bugun'], ['jurnal', 'Jurnal'], ['jadval', 'Dars jadvalim'], ['tangalar', 'Tangalar'], ['tolov', 'Toʻlov'], ['xabarlar', 'Xabarlar'], ['hisobot', 'Hisobot'], ['oquvchilar', 'Oʻquvchilar'], ['sozlamalar', 'Sozlamalar']];
+const PAGES = [['bugun', 'Bugun'], ['jurnal', 'Jurnal'], ['jadval', 'Dars jadvalim'], ['reja', 'Ish reja'], ['tangalar', 'Tangalar'], ['tolov', 'Toʻlov'], ['xabarlar', 'Xabarlar'], ['hisobot', 'Hisobot'], ['oquvchilar', 'Oʻquvchilar'], ['sozlamalar', 'Sozlamalar']];
 const page = () => { const h = location.hash.slice(1).replace('davomat', 'jurnal'); return PAGES.some(p => p[0] === h) ? h : 'bugun'; };
 const head = (t, sub, right = '') => `<div class="head"><div><h1>${t}</h1>${sub ? `<p class="mute">${sub}</p>` : ''}</div><div class="bar">${right}</div></div>`;
 const monthNav = () => `<span class="nav"><button data-a="mon" data-v="-1" aria-label="Oldingi oy">‹</button><b>${monName(st.month)}</b><button data-a="mon" data-v="1" aria-label="Keyingi oy" ${st.month >= st.today.slice(0, 7) ? 'disabled' : ''}>›</button></span>`;
@@ -157,6 +158,19 @@ const VIEW = {
       <label>Qaysi sanadan boshlab amal qiladi<input name="from" type="date" required value="${st.today}"></label>
       <p class="err" role="alert"></p><button class="pri">Jadvalni saqlash</button></form>
       <div class="card">${history.map((p, i) => `<div class="row"><div class="grow"><b>${p.from ? dmy(p.from) + ' dan' : 'Boshlangʻich jadval'}</b><div class="mute sm">${names(p.days)}</div></div>${i === current ? '<span class="tag">Hozir amalda</span>' : ''}</div>`).reverse().join('')}</div></div>`;
+  },
+  async reja() {
+    const G = await get('groups'); if (!G.length) return head('Ish reja') + noGroups();
+    if (!G.some(g => g.id === st.group)) st.group = G[0].id;
+    const g = G.find(x => x.id === st.group), L = await get('plan?group=' + g.id); cache.reja = L;
+    /* Oʻtilmagan mavzularga dars jadvali boʻyicha keyingi sanalar beriladi */
+    const taken = new Set(L.map(x => x.d)), next = [];
+    for (let d = st.today, i = 0; i < 900 && next.length < L.length; i++, d = shiftDay(d, 1)) if (!taken.has(d) && daysOn(g, d).includes(wd(d))) next.push(d);
+    let k = 0; const done = L.filter(x => x.d).length;
+    return head('Ish reja', L.length ? `${done} / ${L.length} mavzu oʻtildi` : '') + `<div class="chips" role="group" aria-label="Guruh">${G.map(x => chip('group', `data-id="${x.id}"`, x.id === g.id, esc(x.name))).join('')}</div>
+      <div class="stack narrow"><div class="card">${L.map((x, i) => { const d = x.d || next[k++]; return `<div class="row top ${x.d ? 'done' : ''}"><b class="num mute no">${i + 1}</b><div class="grow"><div class="pre">${esc(x.t)}</div><div class="mute sm">${x.d ? 'Oʻtildi: ' + dmy(x.d) : d ? `Rejada: ${dmy(d)}, ${WD[wd(d)]}` : 'Dars kunlari belgilanmagan'}</div></div>
+        <div class="aside"><button class="${x.d ? '' : 'pri'}" data-a="rejaDone" data-id="${i}">${x.d ? 'Bekor qilish' : 'Oʻtildi'}</button><button data-a="rejaEdit" data-id="${i}">Tahrirlash</button></div></div>`; }).join('') || '<div class="empty">Ish reja hali boʻsh. Pastga mavzularni yozing.</div>'}</div>
+      <form id="reja" class="card pad"><label>Yangi mavzular, har biri alohida qatorda<textarea name="topics" rows="5" required placeholder="Natural sonlar&#10;Kasrlarni qoʻshish&#10;1-nazorat ishi"></textarea></label><p class="err" role="alert"></p><button class="pri">Rejaga qoʻshish</button></form></div>`;
   },
   async tangalar() {
     const [G, all] = await Promise.all([get('groups'), get('ranking?month=' + st.month)]); if (!G.length) return head('Tangalar') + noGroups();
@@ -388,6 +402,7 @@ async function sendAll(r) {
   }
   toast(`${sent} ta xabar yuborildi${failed ? `, ${failed} tasi yetib bormadi` : ''}`);
 }
+const savePlan = items => api('PUT', 'plan', { group_id: st.group, items });
 async function copy(text) { await navigator.clipboard.writeText(text); toast('Nusxalandi'); }
 function csv() {
   const q = v => { let t = String(v ?? ''); if (/^[=+\-@]/.test(t)) t = "'" + t; return `"${t.replace(/"/g, '""')}"`; };
@@ -407,6 +422,11 @@ const ACT = {
   unlink: b => confirmBox('Ota-ona uzilsinmi?', 'Unga xabar bormaydi. Havola orqali qayta ulanishi mumkin.', () => api('DELETE', 'parents/' + b.dataset.id), 'Uzish'),
   hwDel: b => confirmBox('Vazifa oʻchirilsinmi?', 'Roʻyxatdan oʻchadi. Ota-onalarga yuborilgan xabar Telegramda qoladi.', () => api('DELETE', 'homework/' + b.dataset.id), 'Oʻchirish'),
   csv,
+  rejaDone: async b => { const L = structuredClone(cache.reja), x = L[+b.dataset.id]; x.d = x.d ? '' : st.today; await savePlan(L); return render(); },
+  rejaEdit: b => { const i = +b.dataset.id, x = cache.reja[i];
+    form(`${i + 1}-mavzu`, `<label>Mavzu<input name="t" maxlength="200" required value="${esc(x.t)}"></label><label>Tartib raqami<input name="n" type="number" min="1" max="${cache.reja.length}" value="${i + 1}" required></label><label>Oʻtilgan sana (boʻsh boʻlsa, hali oʻtilmagan)<input name="d" type="date" value="${x.d}" max="${st.today}"></label><button type="button" class="link dan" data-a="rejaDel" data-id="${i}">Rejadan oʻchirish</button>`,
+      async f => { const L = structuredClone(cache.reja); L.splice(i, 1); L.splice(+f.get('n') - 1, 0, { t: f.get('t'), d: f.get('d') }); await savePlan(L); }); },
+  rejaDel: async b => { await savePlan(cache.reja.filter((_, i) => i !== +b.dataset.id)); dlg.close(); toast('Oʻchirildi'); return render(); },
   tgOn: () => form('Telegram botni ulash', '<p class="sm mute">Bot shu saytga ulangach, eski ilova undan ota-onalarning xabarini qabul qila olmay qoladi.</p><label>Bot tokeni<input name="token" type="password" required autocomplete="off"></label>', async f => { await api('PUT', 'tg', { token: f.get('token') }); toast('Bot ulandi'); }, 'Ulash'),
   tgOff: () => confirmBox('Bot uzilsinmi?', 'Sayt xabar yubormaydi va yangi ota-onalarni ulamaydi.', () => api('DELETE', 'tg'), 'Uzish'),
   morning: async b => { await api('PUT', 'tg/morning', { on: !!b.dataset.v }); return render(); },
@@ -458,6 +478,12 @@ document.addEventListener('submit', async e => {
   catch (x) { $('.err', f).textContent = x.message; b.disabled = false; }
 });
 
+document.addEventListener('submit', async e => {
+  const f = e.target; if (f.id !== 'reja') return;
+  e.preventDefault(); const b = $('.pri', f); b.disabled = true;
+  try { await savePlan([...cache.reja, ...new FormData(f).get('topics').split('\n').map(t => t.trim()).filter(Boolean).map(t => ({ t, d: '' }))]); toast('Qoʻshildi'); await render(); }
+  catch (x) { $('.err', f).textContent = x.message; b.disabled = false; }
+});
 // Vazifa va xabar shakllari
 document.addEventListener('submit', async e => {
   const f = e.target; if (f.id !== 'hw' && f.id !== 'msg') return;
