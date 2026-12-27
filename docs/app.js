@@ -1,0 +1,211 @@
+import { API } from './config.js';
+
+const $ = (s, r = document) => r.querySelector(s);
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const MON = ['yanvar', 'fevral', 'mart', 'aprel', 'may', 'iyun', 'iyul', 'avgust', 'sentabr', 'oktabr', 'noyabr', 'dekabr'];
+const WD = ['Yakshanba', 'Dushanba', 'Seshanba', 'Chorshanba', 'Payshanba', 'Juma', 'Shanba'], WS = ['Ya', 'Du', 'Se', 'Ch', 'Pa', 'Ju', 'Sh'];
+const wd = d => new Date(d + 'T00:00:00Z').getUTCDay();
+const dayName = d => `${+d.slice(8)}-${MON[+d.slice(5, 7) - 1]}`;
+const cap = s => s[0].toUpperCase() + s.slice(1);
+const monName = m => `${cap(MON[+m.slice(5) - 1])} ${m.slice(0, 4)}`;
+const money = n => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ' ') + ' soʻm';
+const signed = n => (n > 0 ? '+' : n < 0 ? '−' : '') + Math.abs(n);
+const shiftDay = (d, n) => new Date(Date.parse(d + 'T00:00:00Z') + n * 864e5).toISOString().slice(0, 10);
+const shiftMon = (m, n) => new Date(Date.UTC(+m.slice(0, 4), +m.slice(5) - 1 + n, 1)).toISOString().slice(0, 7);
+const STATUS = { k: ['Keldi', '✓'], l: ['Kechikdi', 'K'], v: ['Juda kech', 'J'], y: ['Kelmadi', '✕'] };
+
+const st = { me: null, today: '', group: null, day: '', month: '', mode: 'day', archived: false };
+
+/* Kirish belgisi shu brauzerda saqlanadi */
+const token = { get: () => localStorage.getItem('fm-token') || '', set: t => t ? localStorage.setItem('fm-token', t) : localStorage.removeItem('fm-token') };
+/* Parol serverga hech qachon oʻz holicha ketmaydi: brauzerda 600 000 marta xeshlanadi */
+async function passKey(login, pw) {
+  if (pw.length < 8) throw new Error('Parol kamida 8 belgidan iborat');
+  const e = new TextEncoder(), k = await crypto.subtle.importKey('raw', e.encode(pw), 'PBKDF2', false, ['deriveBits']);
+  const b = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', iterations: 600000, salt: e.encode('firdavsmath:' + login.trim().toLowerCase()) }, k, 256);
+  return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
+}
+async function api(method, url, body) {
+  let r;
+  try { r = await fetch(API + '/api/' + url, { method, headers: { ...(token.get() && { Authorization: 'Bearer ' + token.get() }), ...(body && { 'Content-Type': 'application/json' }) }, body: body && JSON.stringify(body) }); }
+  catch { throw new Error('Server bilan aloqa yoʻq. Internetni tekshiring'); }
+  const j = await r.json().catch(() => ({}));
+  if (r.status === 401 && st.me) { st.me = null; token.set(''); dlg.close(); boot(); }
+  if (!r.ok) throw new Error(j.error || 'Xatolik yuz berdi');
+  return j;
+}
+const get = u => api('GET', u);
+let tt;
+function toast(t) { $('#toast').textContent = t; clearTimeout(tt); tt = setTimeout(() => { $('#toast').textContent = ''; }, 3000); }
+
+/* ---------- Oyna ---------- */
+const dlg = $('#dlg');
+function form(title, body, onSave, save = 'Saqlash') {
+  dlg.innerHTML = `<form><h2>${esc(title)}</h2>${body}<p class="err" role="alert"></p><div class="acts"><button type="button" data-close>Bekor qilish</button><button class="pri">${save}</button></div></form>`;
+  $('form', dlg).onsubmit = async e => {
+    e.preventDefault(); const b = $('.pri', dlg); b.disabled = true;
+    try { await onSave(new FormData(e.target), e.target); dlg.close(); await render(); } catch (x) { $('.err', dlg).textContent = x.message; } finally { b.disabled = false; }
+  };
+  dlg.showModal();
+}
+const confirmBox = (title, text, act, save) => form(title, `<p class="mute">${esc(text)}</p>`, act, save);
+dlg.addEventListener('click', e => { if (e.target === dlg || e.target.closest('[data-close]')) dlg.close(); });
+
+/* ---------- Sahifalar ---------- */
+const I = {
+  bugun: '<path d="M4 11l8-7 8 7v9H4z"/><path d="M10 20v-6h4v6"/>', davomat: '<path d="M9 11l3 3 8-8"/><path d="M20 12v8H4V4h10"/>',
+  tangalar: '<circle cx="12" cy="12" r="8.5"/><path d="M12 8v8M9.5 10h5M9.5 14h5"/>', tolov: '<rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10.5h18M7 15h3"/>',
+  oquvchilar: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.6 3.4-5.5 6.5-5.5s5.7 1.9 6.5 5.5M16 4.8a3.5 3.5 0 0 1 0 6.6M18 15c2 .7 3.1 2.4 3.5 5"/>', sozlamalar: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
+};
+const PAGES = [['bugun', 'Bugun'], ['davomat', 'Davomat'], ['tangalar', 'Tangalar'], ['tolov', 'Toʻlov'], ['oquvchilar', 'Oʻquvchilar'], ['sozlamalar', 'Sozlamalar']];
+const page = () => PAGES.some(p => p[0] === location.hash.slice(1)) ? location.hash.slice(1) : 'bugun';
+const head = (t, sub, right = '') => `<div class="head"><div><h1>${t}</h1>${sub ? `<p class="mute">${sub}</p>` : ''}</div><div class="bar">${right}</div></div>`;
+const monthNav = () => `<span class="nav"><button data-a="mon" data-v="-1" aria-label="Oldingi oy">‹</button><b>${monName(st.month)}</b><button data-a="mon" data-v="1" aria-label="Keyingi oy" ${st.month >= st.today.slice(0, 7) ? 'disabled' : ''}>›</button></span>`;
+const groupSel = (G, all) => `<select data-c="group" aria-label="Guruh">${all ? '<option value="">Barcha guruhlar</option>' : ''}${G.map(g => `<option value="${g.id}" ${g.id === st.group ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select>`;
+const inGroup = L => st.group ? L.filter(x => x.group_id === st.group) : L;
+const noGroups = () => `<div class="card empty">${st.me.is_admin ? 'Hali guruh yoʻq.<br><button class="pri" data-a="groupNew">Birinchi guruhni qoʻshish</button>' : 'Sizga hali guruh biriktirilmagan. Administratorga ayting.'}</div>`;
+let cache = {};
+
+const VIEW = {
+  async bugun() {
+    const h = await get('home'), pct = h.money.expected ? Math.round(h.money.got / h.money.expected * 100) : 0;
+    return head(`${WD[wd(st.today)]}, ${dayName(st.today)}`, 'Bugungi darslar') + `<div class="stack"><div class="card">${h.groups.map(g => `<div class="lesson"><span class="t num">${esc(g.time) || '—'}</span><div><b>${esc(g.name)}</b><div class="mute sm">${!g.n ? 'Oʻquvchi yoʻq' : g.marked ? `Keldi ${g.came}, kelmadi ${g.absent}${g.marked < g.n ? `, belgilanmagan ${g.n - g.marked}` : ''}` : `${g.n} oʻquvchi, davomat belgilanmagan`}</div></div>
+      <button class="${g.n && g.marked < g.n ? 'pri' : ''}" data-a="openDay" data-id="${g.id}">${g.n && g.marked >= g.n ? 'Davomatni koʻrish' : 'Davomat qilish'}</button></div>`).join('') || '<div class="empty">Bugun jadvalda dars yoʻq.</div>'}</div>
+      <div class="card pad stack"><div class="head" style="margin:0"><h2>${cap(MON[+st.today.slice(5, 7) - 1])} toʻlovi</h2><a href="#tolov" class="sm" style="color:var(--blue)">Toʻlovlarni ochish</a></div>
+      <div class="meter"><i style="width:${pct}%"></i></div><p class="num">${money(h.money.got)} yigʻildi <span class="mute">/ ${money(h.money.expected)} (${pct}%), ${h.money.debtors} oʻquvchi toʻliq toʻlamagan</span></p></div></div>`;
+  },
+  async davomat() {
+    const G = await get('groups'); if (!G.length) return head('Davomat') + noGroups();
+    if (!G.some(g => g.id === st.group)) st.group = G[0].id;
+    const mode = `<button data-a="mode">${st.mode === 'day' ? 'Oylik jadval' : 'Kunlik belgilash'}</button>`;
+    if (st.mode === 'month') {
+      const r = await get(`register?group=${st.group}&month=${st.month}`);
+      return head('Davomat', 'Oylik jadval', groupSel(G) + monthNav() + mode) + (r.days.length && r.students.length ? `<div class="card scroll"><table class="reg num"><thead><tr><th>Oʻquvchi</th>${r.days.map(d => `<th>${WS[wd(d)]}<br>${+d.slice(8)}</th>`).join('')}<th>Keldi</th><th>Kelmadi</th></tr></thead><tbody>${r.students.map(s => { const v = Object.values(s.marks), no = v.filter(x => x === 'y').length;
+        return `<tr><td>${esc(s.name)}</td>${r.days.map(d => { const m = s.marks[d]; return `<td>${m ? `<span class="mk ${m}" title="${STATUS[m][0]}">${STATUS[m][1]}</span>` : '<span class="mute">·</span>'}</td>`; }).join('')}<td><b>${v.length - no}</b></td><td class="${no ? 'red' : ''}"><b>${no}</b></td></tr>`; }).join('')}</tbody></table></div><p class="mute sm" style="margin-top:10px">✓ keldi, K kechikdi, J juda kech keldi, ✕ kelmadi, · belgilanmagan</p>` : '<div class="card empty">Bu oyda dars yoki oʻquvchi yoʻq.</div>');
+    }
+    const r = await get(`day?group=${st.group}&day=${st.day}`), left = r.students.filter(s => !s.status).length;
+    return head('Davomat', `${WD[wd(st.day)]}, ${dayName(st.day)}${r.lesson ? '' : ' (jadvalda dars yoʻq)'}`, groupSel(G) + `<span class="nav"><button data-a="day" data-v="-1" aria-label="Oldingi kun">‹</button><input type="date" data-c="day" value="${st.day}" max="${st.today}" aria-label="Sana"><button data-a="day" data-v="1" aria-label="Keyingi kun" ${st.day >= st.today ? 'disabled' : ''}>›</button></span>` + mode) +
+      (r.students.length ? `<div class="bar" style="margin-bottom:12px"><span class="mute grow">${left ? `${left} oʻquvchi belgilanmagan` : 'Hamma belgilangan'}</span>${left ? '<button data-a="allK">Qolganlar keldi</button>' : ''}</div><div class="card">${r.students.map(s => `<div class="att"><b>${esc(s.name)}</b>
+        <div class="seg" role="group" aria-label="Davomat">${Object.entries(STATUS).map(([k, v]) => `<button class="${k}" data-a="mark" data-id="${s.id}" data-v="${k}" aria-pressed="${s.status === k}">${v[0]}</button>`).join('')}</div>
+        <div class="seg" role="group" aria-label="Faollik">${[['ha', 'Faol'], ['yoq', 'Sust']].map(([k, v]) => `<button class="a" data-a="act" data-id="${s.id}" data-v="${k}" aria-pressed="${s.act === k}" ${s.status === 'y' ? 'disabled' : ''}>${v}</button>`).join('')}</div>
+        <span class="coin num">${signed(s.coins)}</span></div>`).join('')}</div>` : '<div class="card empty">Bu guruhda oʻquvchi yoʻq.<br><button class="pri" data-a="studentNew">Oʻquvchi qoʻshish</button></div>');
+  },
+  async tangalar() {
+    const [G, all] = await Promise.all([get('groups'), get('ranking?month=' + st.month)]); if (!G.length) return head('Tangalar') + noGroups();
+    const L = inGroup(all); let p = 0;
+    return head('Tangalar', 'Har oy boshida hisob noldan boshlanadi', groupSel(G, true) + monthNav()) + `<div class="card">${L.map((s, i) => { if (!i || L[i - 1].coins !== s.coins) p = i + 1;
+      return `<div class="row"><b class="num mute" style="width:30px">${p}</b><div class="grow"><b>${esc(s.name)}</b><div class="mute sm">${esc(s.group_name)}</div></div><span class="coin num">${s.coins}</span><button data-a="history" data-id="${s.id}" data-n="${esc(s.name)}">Tarixi</button>${st.month === st.today.slice(0, 7) ? `<button data-a="bonus" data-id="${s.id}" data-n="${esc(s.name)}">Bonus, jarima</button>` : ''}</div>`; }).join('') || '<div class="empty">Oʻquvchi yoʻq.</div>'}</div>`;
+  },
+  async tolov() {
+    const [G, all] = await Promise.all([get('groups'), get('payments?month=' + st.month)]); if (!G.length) return head('Toʻlov') + noGroups();
+    const L = inGroup(all), exp = L.reduce((a, s) => a + s.fee, 0), got = L.reduce((a, s) => a + s.paid, 0); cache.pay = L;
+    return head('Toʻlov', `<span class="num">${money(got)} yigʻildi, reja ${money(exp)}</span>`, groupSel(G, true) + monthNav()) + `<div class="card">${L.map(s => { const rest = Math.max(0, s.fee - s.paid);
+      return `<div class="row"><div class="grow"><b>${esc(s.name)}</b><div class="mute sm num">${esc(s.group_name)}${s.fee ? `, oyligi ${money(s.fee)}` : ', oylik toʻlov yozilmagan'}</div></div><span class="num ${rest ? 'red' : 'ok'}">${rest ? `Qoldi ${money(rest)}` : s.fee ? 'Toʻlangan' : ''}</span>${s.paid ? `<button data-a="payList" data-id="${s.id}">Yozuvlar</button>` : ''}${rest ? `<button class="pri" data-a="pay" data-id="${s.id}">Toʻlov yozish</button>` : ''}</div>`; }).join('') || '<div class="empty">Oʻquvchi yoʻq.</div>'}</div>`;
+  },
+  async oquvchilar() {
+    const [G, all] = await Promise.all([get('groups'), get('students' + (st.archived ? '?archived=1' : ''))]); cache = { G, S: all };
+    if (!G.length) return head('Oʻquvchilar') + noGroups();
+    return head(st.archived ? 'Arxiv' : 'Oʻquvchilar', `${inGroup(all).length} oʻquvchi`, groupSel(G, true) + `<button data-a="arch">${st.archived ? 'Faol oʻquvchilar' : 'Arxiv'}</button><button class="pri" data-a="studentNew">Oʻquvchi qoʻshish</button>`) + `<div class="stack"><div class="card">${inGroup(all).map(s => `<div class="row"><div class="grow"><b>${esc(s.name)}</b><div class="mute sm num">${esc(s.group_name)}${s.phone ? `, <a href="tel:${esc(s.phone.replace(/[^+\d]/g, ''))}" style="color:var(--blue)">${esc(s.phone)}</a>` : ''}${s.fee ? `, oyiga ${money(s.fee)}` : ''}</div></div>${st.archived ? `<button data-a="restore" data-id="${s.id}">Qaytarish</button>` : `<button data-a="studentEdit" data-id="${s.id}">Tahrirlash</button>`}</div>`).join('') || '<div class="empty">Oʻquvchi yoʻq.</div>'}</div>
+      <div class="head" style="margin:14px 0 0"><h2>Guruhlar</h2>${st.me.is_admin ? '<button data-a="groupNew">Guruh qoʻshish</button>' : ''}</div><div class="card">${G.map(g => `<div class="row"><div class="grow"><b>${esc(g.name)}</b><div class="mute sm">${[`${g.n} oʻquvchi`, g.days.map(d => WS[d]).join(' / '), g.time, g.teacher || 'ustoz biriktirilmagan'].filter(Boolean).map(esc).join(', ')}</div></div>${st.me.is_admin ? `<button data-a="groupEdit" data-id="${g.id}">Tahrirlash</button>` : ''}</div>`).join('')}</div></div>`;
+  },
+  async sozlamalar() {
+    const a = st.me.is_admin, [R, T] = await Promise.all([get('rules'), a ? get('teachers') : []]); cache.T = T;
+    return head('Sozlamalar', esc(st.me.name)) + `<div class="stack"><div class="card row"><div class="grow"><b>Parol</b><div class="mute sm">Almashtirilsa, boshqa qurilmalardan chiqariladi</div></div><button data-a="pass">Almashtirish</button><button data-a="logout">Chiqish</button></div>
+      ${a ? `<div class="head" style="margin:10px 0 0"><h2>Ustozlar</h2><button data-a="teacherNew">Ustoz qoʻshish</button></div><div class="card">${T.map(t => `<div class="row"><div class="grow"><b>${esc(t.name)}</b><div class="mute sm">${esc(t.login)}</div></div><span class="tag">${!t.active ? 'Oʻchirilgan' : t.is_admin ? 'Administrator' : 'Oʻz guruhlari'}</span>${t.id === st.me.id ? '' : `<button data-a="teacherEdit" data-id="${t.id}">Tahrirlash</button>`}</div>`).join('')}</div>` : ''}
+      <div class="head" style="margin:10px 0 0"><h2>Avtomatik tangalar</h2>${a ? '<button data-a="rules">Oʻzgartirish</button>' : ''}</div><div class="card">${R.map(r => `<div class="row"><span class="grow">${esc(r.label)}</span><b class="num ${r.value < 0 ? 'red' : ''}">${signed(r.value)}</b></div>`).join('')}</div></div>`;
+  },
+};
+
+/* ---------- Shakllar ---------- */
+function studentForm(s) {
+  const G = cache.G, cur = s?.group_id ?? st.group ?? G[0].id;
+  form(s ? 'Oʻquvchini tahrirlash' : 'Yangi oʻquvchi', `<div class="two"><label>Familiya<input name="last_name" maxlength="40" value="${esc(s?.last_name)}"></label><label>Ism<input name="first_name" maxlength="40" required value="${esc(s?.first_name)}"></label></div>
+    <label>Guruh<select name="group_id">${G.map(g => `<option value="${g.id}" ${g.id === cur ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select></label>
+    <div class="two"><label>Telefon<input name="phone" type="tel" value="${esc(s?.phone)}" placeholder="+998 90 123 45 67"></label><label>Oylik toʻlov, soʻm<input name="fee" type="number" min="0" step="1" inputmode="numeric" value="${s?.fee || ''}"></label></div>
+    <label>Qoʻshilgan sana<input name="joined" type="date" value="${esc(s ? s.joined : st.today)}"></label>${s ? `<button type="button" class="link dan" data-a="archive" data-id="${s.id}">Arxivga oʻtkazish</button>` : ''}`,
+  async f => { const b = Object.fromEntries(f); b.group_id = +b.group_id; await api(s ? 'PUT' : 'POST', 'students' + (s ? '/' + s.id : ''), b); toast('Saqlandi'); });
+}
+async function groupForm(g) {
+  const T = await get('teachers');
+  form(g ? 'Guruhni tahrirlash' : 'Yangi guruh', `<label>Guruh nomi<input name="name" required maxlength="60" value="${esc(g?.name)}"></label>
+    <label>Ustozi<select name="teacher_id"><option value="">Biriktirilmagan</option>${T.filter(t => t.active || t.id === g?.teacher_id).map(t => `<option value="${t.id}" ${t.id === g?.teacher_id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></label>
+    <div><p class="sm mute" style="margin-bottom:6px">Dars kunlari</p><div class="days">${[1, 2, 3, 4, 5, 6, 0].map(d => `<label><input type="checkbox" name="days" value="${d}" aria-label="${WD[d]}" ${g?.days.includes(d) ? 'checked' : ''}><span>${WS[d]}</span></label>`).join('')}</div></div>
+    <label>Dars vaqti<input name="time" type="time" value="${esc(g?.time)}"></label>
+    <details><summary class="sm">Ayrim kunlarda boshqa vaqt</summary><div class="two" style="margin-top:10px">${[1, 2, 3, 4, 5, 6, 0].map(d => `<label>${WD[d]}<input type="time" name="t${d}" value="${esc(g?.day_times[d])}"></label>`).join('')}</div></details>
+    ${g && !g.n ? `<button type="button" class="link dan" data-a="groupDel" data-id="${g.id}">Guruhni oʻchirish</button>` : ''}`,
+  async f => { await api(g ? 'PUT' : 'POST', 'groups' + (g ? '/' + g.id : ''), { name: f.get('name'), teacher_id: +f.get('teacher_id') || null, days: f.getAll('days').map(Number), time: f.get('time'), day_times: Object.fromEntries([0, 1, 2, 3, 4, 5, 6].map(d => [d, f.get('t' + d)])) }); toast('Saqlandi'); });
+}
+const pwd = (n, l, ac = 'new-password', req = 'required') => `<label>${l}<input name="${n}" type="password" autocomplete="${ac}" ${ac === 'new-password' ? 'minlength="8"' : ''} ${req}></label>`;
+function teacherForm(t) {
+  form(t ? t.name : 'Yangi ustoz', `<label>Ism-familiya<input name="name" required value="${esc(t?.name)}"></label>${t ? '' : '<label>Login<input name="login" required maxlength="40" autocapitalize="none" autocomplete="off"></label>'}
+    ${t ? pwd('password', 'Yangi parol (oʻzgartirmasangiz, boʻsh qoldiring)', 'new-password', '') : pwd('password', 'Parol (kamida 8 belgi)')}
+    <label class="check"><input type="checkbox" name="is_admin" ${t?.is_admin ? 'checked' : ''}>Administrator: hamma guruhlarni koʻradi</label>${t ? `<label class="check"><input type="checkbox" name="active" ${t.active ? 'checked' : ''}>Tizimga kira oladi</label>` : ''}`,
+  async f => { const b = { name: f.get('name'), is_admin: f.has('is_admin') }; if (t) b.active = f.has('active'); else b.login = f.get('login'); if (f.get('password')) b.key = await passKey(t ? t.login : b.login, f.get('password')); await api(t ? 'PATCH' : 'POST', 'teachers' + (t ? '/' + t.id : ''), b); toast('Saqlandi'); });
+}
+
+/* ---------- Amallar ---------- */
+const find = (L, id) => L.find(x => x.id === +id);
+const ACT = {
+  openDay: b => { st.group = +b.dataset.id; st.day = st.today; st.mode = 'day'; location.hash = 'davomat'; },
+  mode: () => { st.mode = st.mode === 'day' ? 'month' : 'day'; return render(); },
+  day: b => { const d = shiftDay(st.day, +b.dataset.v); if (d <= st.today) st.day = d; return render(); },
+  mon: b => { st.month = shiftMon(st.month, +b.dataset.v); return render(); },
+  mark: async b => { await api('PUT', 'attendance', { student_id: +b.dataset.id, day: st.day, status: b.ariaPressed === 'true' ? null : b.dataset.v }); return render(); },
+  act: async b => { await api('PUT', 'activity', { student_id: +b.dataset.id, day: st.day, value: b.ariaPressed === 'true' ? null : b.dataset.v }); return render(); },
+  allK: async () => { await api('POST', 'attendance/rest', { group_id: st.group, day: st.day }); return render(); },
+  bonus: b => form(b.dataset.n, `<label>Tanga soni (jarima uchun minus bilan)<input name="n" type="number" step="1" required placeholder="20 yoki -10"></label><label>Sababi<input name="reason" maxlength="120" placeholder="Olimpiadada 1-oʻrin"></label>`, async f => { await api('POST', 'coins', { student_id: +b.dataset.id, n: +f.get('n'), reason: f.get('reason') }); toast('Tanga yozildi'); }),
+  history: async b => { const L = await get(`students/${b.dataset.id}/coins?month=${st.month}`); dlg.innerHTML = `<div class="stack"><h2>${esc(b.dataset.n)}, ${monName(st.month)}</h2><div>${L.map(c => `<div class="row" style="padding-inline:0"><div class="grow">${esc(c.reason)}<div class="mute sm">${dayName(c.day)}</div></div><b class="num ${c.n < 0 ? 'red' : ''}">${signed(c.n)}</b>${c.manual ? `<button class="link dan" data-a="coinDel" data-id="${c.id}">Oʻchirish</button>` : ''}</div>`).join('') || '<p class="mute">Bu oyda tanga yoʻq.</p>'}</div><div class="acts"><button data-close>Yopish</button></div></div>`; dlg.showModal(); },
+  coinDel: async b => { await api('DELETE', 'coins/' + b.dataset.id); dlg.close(); toast('Oʻchirildi'); return render(); },
+  pay: b => { const s = find(cache.pay, b.dataset.id), rest = s.fee - s.paid; form(`${s.name}, ${monName(st.month)}`, `<label>Summa, soʻm<input name="amount" type="number" min="1" step="1" inputmode="numeric" required value="${rest}"></label><p class="sm mute">Qoldiq: ${money(rest)}</p>`, async f => { await api('POST', 'payments', { student_id: s.id, month: st.month, amount: +f.get('amount') }); toast('Toʻlov yozildi'); }, 'Toʻlovni yozish'); },
+  payList: b => { const s = find(cache.pay, b.dataset.id); dlg.innerHTML = `<div class="stack"><h2>${esc(s.name)}, ${monName(st.month)}</h2><div>${s.payments.map(p => `<div class="row" style="padding-inline:0"><div class="grow num">${money(p.amount)}<div class="mute sm">${dayName(p.day)}</div></div><button class="link dan" data-a="payDel" data-id="${p.id}">Oʻchirish</button></div>`).join('')}</div><div class="acts"><button data-close>Yopish</button></div></div>`; dlg.showModal(); },
+  payDel: b => { dlg.close(); confirmBox('Toʻlov oʻchirilsinmi?', 'Shu toʻlov uchun berilgan tanga ham qayta hisoblanadi.', async () => { await api('DELETE', 'payments/' + b.dataset.id); toast('Oʻchirildi'); }, 'Oʻchirish'); },
+  arch: () => { st.archived = !st.archived; return render(); },
+  studentNew: async () => { cache.G = await get('groups'); studentForm(); }, studentEdit: b => studentForm(find(cache.S, b.dataset.id)),
+  archive: b => { dlg.close(); confirmBox('Arxivga oʻtkazilsinmi?', 'Oʻquvchi roʻyxatlarda koʻrinmaydi, lekin davomati va toʻlovlari saqlanadi. Keyin qaytarish mumkin.', () => api('POST', `students/${b.dataset.id}/archive`, { archived: true }), 'Arxivga oʻtkazish'); },
+  restore: async b => { await api('POST', `students/${b.dataset.id}/archive`, { archived: false }); toast('Qaytarildi'); return render(); },
+  groupNew: () => groupForm(), groupEdit: b => groupForm(find(cache.G, b.dataset.id)),
+  groupDel: async b => { await api('DELETE', 'groups/' + b.dataset.id); dlg.close(); toast('Oʻchirildi'); return render(); },
+  teacherNew: () => teacherForm(), teacherEdit: b => teacherForm(find(cache.T, b.dataset.id)),
+  pass: () => form('Parolni almashtirish', pwd('old', 'Hozirgi parol', 'current-password') + pwd('password', 'Yangi parol (kamida 8 belgi)'), async f => { token.set((await api('POST', 'password', { old: await passKey(st.me.login, f.get('old')), key: await passKey(st.me.login, f.get('password')) })).token); toast('Parol almashtirildi'); }),
+  rules: async () => { const R = await get('rules'); form('Avtomatik tangalar', `<p class="sm mute">Yangi qiymat keyingi belgilardan boshlab ishlaydi.</p>` + R.map(r => `<label>${esc(r.label)}<input type="number" step="1" required name="${r.key}" value="${r.value}"></label>`).join(''), async f => { await api('PUT', 'rules', Object.fromEntries([...f].map(([k, v]) => [k, +v]))); toast('Saqlandi'); }); },
+  logout: async () => { await api('POST', 'logout', {}); st.me = null; token.set(''); return boot(); },
+};
+let busy = false;
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-a]'); if (!b || busy) return;
+  busy = true; try { await ACT[b.dataset.a](b); } catch (x) { toast(x.message); } finally { busy = false; }
+});
+document.addEventListener('change', e => {
+  const c = e.target.dataset.c, v = e.target.value; if (!c) return;
+  if (c === 'group') st.group = +v || null;
+  if (c === 'day') { if (!v) return; st.day = v > st.today ? st.today : v; }
+  render();
+});
+addEventListener('hashchange', () => { if (st.me) { scrollTo(0, 0); render(); } });
+
+/* ---------- Chizish ---------- */
+let seq = 0;
+async function render() {
+  if (!st.me) return;
+  const n = ++seq, p = page();
+  if (!$('main')) $('#app').innerHTML = `<div class="shell"><nav class="side" aria-label="Boʻlimlar"><div class="brand">FirdavsMath</div>${PAGES.map(([k, t]) => `<a href="#${k}"><svg viewBox="0 0 24 24" aria-hidden="true">${I[k]}</svg>${t}</a>`).join('')}<div class="who">${esc(st.me.name)}<br><button data-a="logout">Chiqish</button></div></nav><main></main></div>`;
+  for (const a of document.querySelectorAll('.side a')) { const on = a.hash === '#' + p; a.classList.toggle('on', on); on ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'); }
+  document.title = PAGES.find(x => x[0] === p)[1] + ' · FirdavsMath';
+  try {
+    const h = await VIEW[p]();
+    if (n !== seq) return;
+    const f = document.activeElement?.dataset, sel = f?.a && f.id ? `main [data-a="${f.a}"][data-id="${f.id}"]${f.v ? `[data-v="${f.v}"]` : ''}` : '';
+    $('main').innerHTML = h; if (sel) $(sel)?.focus({ preventScroll: true });
+  } catch (x) { if (n === seq && st.me) $('main').innerHTML = `<div class="card empty">${esc(x.message)}<br><button data-a="retry">Qayta urinish</button></div>`; }
+}
+ACT.retry = () => render();
+async function boot() {
+  let r; try { r = await get('me'); } catch (x) { $('#app').innerHTML = `<div class="login"><div class="card"><p>${esc(x.message)}</p></div></div>`; return; }
+  st.me = r.me; st.today = r.today; st.day ||= r.today; st.month ||= r.today.slice(0, 7);
+  if (st.me) { $('#app').innerHTML = ''; return render(); }
+  $('#app').innerHTML = `<div class="login"><div class="card"><h1>FirdavsMath</h1><p class="mute">${r.setup ? 'Birinchi administratorni yarating' : 'Davom etish uchun tizimga kiring'}</p><form>${r.setup ? '<label>Oʻrnatish kodi (sizga alohida berilgan)<input name="code" required autocomplete="off"></label><label>Ism-familiya<input name="name" required></label>' : ''}<label>Login<input name="login" required autocapitalize="none" autocomplete="username"></label>${pwd('password', r.setup ? 'Parol (kamida 8 belgi)' : 'Parol', r.setup ? 'new-password' : 'current-password')}<p class="err" role="alert"></p><button class="pri">${r.setup ? 'Yaratish va kirish' : 'Kirish'}</button></form></div></div>`;
+  $('form').onsubmit = async e => { e.preventDefault(); const b = $('form .pri'); b.disabled = true; try { const { password, ...x } = Object.fromEntries(new FormData(e.target)); x.key = await passKey(x.login, password); token.set((await api('POST', r.setup ? 'setup' : 'login', x)).token); await boot(); } catch (x) { $('.err').textContent = x.message; b.disabled = false; } };
+}
+// Kechasi ochiq qolgan sahifada sana yangilansin
+document.addEventListener('visibilitychange', async () => { if (document.hidden || !st.me || dlg.open) return; try { const r = await get('me'); if (r.today !== st.today) { if (st.day === st.today) st.day = r.today; st.today = r.today; } render(); } catch {} });
+boot();

@@ -1,0 +1,114 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { local, keyOf } from '../scripts/local.js';
+import { today, prevMonth, lastDay } from '../worker/dates.js';
+import { closePreviousMonth } from '../worker/coins.js';
+
+const D = today(), M = D.slice(0, 7), PM = prevMonth(M), stops = [];
+test.after(() => Promise.all(stops.map(f => f())));
+async function setup() {
+  const { db, call, stop } = await local(); stops.push(stop);
+  const client = () => {
+    let token = '';
+    return async (method, url, body) => {
+      const r = await call(method, url, body, token), j = await r.json();
+      if (j.token) token = j.token;
+      return { code: r.status, body: j, headers: r.headers };
+    };
+  };
+  const a = client();
+  await a('POST', '/api/setup', { code: 'kod', name: 'Admin', login: 'admin', key: keyOf('admin') });
+  const t = (await a('POST', '/api/teachers', { name: 'Ustoz', login: 'ustoz', key: keyOf('ustoz') })).body.id;
+  const g1 = (await a('POST', '/api/groups', { name: 'G1', days: [1, 3], time: '15:00' })).body.id;
+  const g2 = (await a('POST', '/api/groups', { name: 'G2', teacher_id: t })).body.id;
+  const s1 = (await a('POST', '/api/students', { first_name: 'Ali', group_id: g1, fee: 100 })).body.id;
+  const s2 = (await a('POST', '/api/students', { first_name: 'Vali', group_id: g2, fee: 100 })).body.id;
+  const u = client();
+  await u('POST', '/api/login', { login: 'ustoz', key: keyOf('ustoz') });
+  const coins = async (s, m = M) => (await a('GET', `/api/students/${s}/coins?month=${m}`)).body.reduce((x, c) => x + c.n, 0);
+  return { db, call, client, a, u, t, g1, g2, s1, s2, coins };
+}
+
+test('kirmagan odam hech narsa koʻra olmaydi, oʻrnatish faqat bir marta va kod bilan', async () => {
+  const { client } = await setup(), x = client();
+  for (const p of ['students', 'groups', 'home', 'teachers', 'rules', `payments?month=${M}`]) assert.equal((await x('GET', '/api/' + p)).code, 401, p);
+  assert.equal((await x('POST', '/api/setup', { code: 'kod', name: 'X', login: 'x', key: keyOf('x') })).code, 403);
+  const e = await local(); stops.push(e.stop);
+  assert.equal((await e.call('POST', '/api/setup', { code: 'xato', name: 'X', login: 'x', key: keyOf('x') })).status, 403);
+});
+
+test('ustoz faqat oʻz guruhini koʻradi va oʻzgartiradi', async () => {
+  const { a, u, g1, g2, s1, s2 } = await setup();
+  assert.deepEqual((await u('GET', '/api/groups')).body.map(g => g.id), [g2]);
+  assert.deepEqual((await u('GET', '/api/students')).body.map(s => s.id), [s2]);
+  assert.deepEqual((await u('GET', `/api/ranking?month=${M}`)).body.map(s => s.id), [s2]);
+  assert.deepEqual((await u('GET', `/api/payments?month=${M}`)).body.map(s => s.id), [s2]);
+  const pay = (await a('POST', '/api/payments', { student_id: s1, month: M, amount: 10 }), (await a('GET', `/api/payments?month=${M}`)).body.find(s => s.id === s1).payments[0].id);
+  const denied = [['GET', `/api/day?group=${g1}&day=${D}`], ['GET', `/api/register?group=${g1}&month=${M}`], ['PUT', '/api/attendance', { student_id: s1, day: D, status: 'k' }],
+    ['PUT', '/api/activity', { student_id: s1, day: D, value: 'ha' }], ['POST', '/api/coins', { student_id: s1, n: 5 }], ['POST', '/api/payments', { student_id: s1, month: M, amount: 5 }],
+    ['DELETE', '/api/payments/' + pay], ['GET', `/api/students/${s1}/coins?month=${M}`], ['POST', `/api/students/${s1}/archive`, { archived: true }],
+    ['PUT', '/api/students/' + s2, { first_name: 'Vali', group_id: g1 }]];
+  for (const r of denied) assert.equal((await u(...r)).code, 404, r[0] + r[1]);
+  for (const r of [['GET', '/api/teachers'], ['POST', '/api/groups', { name: 'Z' }], ['PUT', '/api/rules', {}], ['POST', '/api/teachers', {}]]) assert.equal((await u(...r)).code, 403, r[1]);
+});
+
+test('davomat tangasi belgiga ergashadi, kelmasa faollik oʻchadi', async () => {
+  const { a, s1, coins } = await setup();
+  const att = status => a('PUT', '/api/attendance', { student_id: s1, day: D, status });
+  await att('k'); assert.equal(await coins(s1), 5);
+  await a('PUT', '/api/activity', { student_id: s1, day: D, value: 'ha' }); assert.equal(await coins(s1), 8);
+  await att('l'); assert.equal(await coins(s1), 6);
+  await att('y'); assert.equal(await coins(s1), -5);
+  assert.equal((await a('PUT', '/api/activity', { student_id: s1, day: D, value: 'ha' })).code, 400);
+  await att(null); assert.equal(await coins(s1), 0);
+  assert.equal((await a('PUT', '/api/attendance', { student_id: s1, day: '2999-01-01', status: 'k' })).code, 400);
+});
+
+test('toʻlov tangasi: vaqtida, kechikkan, oʻchirilgan', async () => {
+  const { a, s1, coins } = await setup();
+  await a('POST', '/api/payments', { student_id: s1, month: M, amount: 60 }); assert.equal(await coins(s1), 0);
+  await a('POST', '/api/payments', { student_id: s1, month: M, amount: 40 }); assert.equal(await coins(s1), 40);
+  const p = (await a('GET', `/api/payments?month=${M}`)).body.find(s => s.id === s1);
+  assert.equal(p.paid, 100);
+  await a('DELETE', '/api/payments/' + p.payments[0].id); assert.equal(await coins(s1), 0);
+  await a('POST', '/api/payments', { student_id: s1, month: PM, amount: 100 });
+  assert.equal(await coins(s1, PM), -40); assert.equal(await coins(s1), 0);
+});
+
+test('oʻtgan oyni yopish: qatnashgan va toʻlamaganga jarima, takror ishlasa ham bitta', async () => {
+  const { db, a, s1, s2, coins } = await setup();
+  await a('PUT', '/api/attendance', { student_id: s1, day: lastDay(PM), status: 'k' });
+  await closePreviousMonth(db); await closePreviousMonth(db);
+  assert.equal(await coins(s1, PM), 5 - 40); assert.equal(await coins(s2, PM), 0);
+});
+
+test('«Qolganlar keldi» faqat belgilanmaganlarga tegadi', async () => {
+  const { a, u, g1, s1, coins } = await setup();
+  const s3 = (await a('POST', '/api/students', { first_name: 'Guli', group_id: g1 })).body.id;
+  await a('PUT', '/api/attendance', { student_id: s1, day: D, status: 'y' });
+  assert.equal((await u('POST', '/api/attendance/rest', { group_id: g1, day: D })).code, 404);
+  for (let i = 0; i < 2; i++) await a('POST', '/api/attendance/rest', { group_id: g1, day: D });
+  assert.equal(await coins(s1), -5); assert.equal(await coins(s3), 5);
+});
+
+test('parol: saqlanishi, taxminga qarshi himoya, oʻchirilgan ustoz chiqib ketadi', async () => {
+  const { db, a, u, t, client } = await setup(), x = client();
+  const dump = JSON.stringify([(await db.prepare('SELECT * FROM teachers').all()).results, (await db.prepare('SELECT * FROM sessions').all()).results]);
+  assert.ok(!dump.includes(keyOf('admin')));
+  assert.equal((await client()('POST', '/api/login', { login: 'ADMIN', key: keyOf('admin') })).code, 200);
+  assert.equal((await u('GET', '/api/groups')).code, 200);
+  await a('PATCH', '/api/teachers/' + t, { active: false });
+  assert.equal((await u('GET', '/api/groups')).code, 401);
+  for (let i = 0; i < 8; i++) assert.equal((await x('POST', '/api/login', { login: 'admin', key: keyOf('xato') })).code, 401);
+  assert.equal((await x('POST', '/api/login', { login: 'admin', key: keyOf('admin') })).code, 429);
+});
+
+test('parol almashsa, eski kirishlar yopiladi; CORS faqat sayt manzili', async () => {
+  const { client } = await setup(), p = client(), o = client();
+  for (const c of [p, o]) await c('POST', '/api/login', { login: 'admin', key: keyOf('admin') });
+  assert.equal((await p('POST', '/api/password', { old: keyOf('xato'), key: keyOf('yangi') })).code, 403);
+  assert.equal((await p('POST', '/api/password', { old: keyOf('admin'), key: keyOf('yangi') })).code, 200);
+  assert.equal((await o('GET', '/api/groups')).code, 401);
+  const r = await p('GET', '/api/groups');
+  assert.equal(r.code, 200); assert.equal(r.headers.get('access-control-allow-origin'), 'https://sayt.test');
+});

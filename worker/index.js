@@ -1,0 +1,273 @@
+import { today, weekday, isDay, isMonth } from './dates.js';
+import { hashKey, checkKey, same, createSession, sha, blocked, failed } from './auth.js';
+import { RULES, rules, label, markCoin, paymentCoin, closePreviousMonth } from './coins.js';
+
+class Bad extends Error { constructor(msg, code = 400) { super(msg); this.code = code; } }
+const str = (v, max, name) => {
+  const s = String(v ?? '').trim();
+  if (name && !s) throw new Bad(`${name} yozilmagan`);
+  return s.slice(0, max);
+};
+const time = v => { const t = String(v ?? '').trim(); if (t && !/^([01]\d|2[0-3]):[0-5]\d$/.test(t)) throw new Bad('Vaqt 15:00 koʻrinishida boʻlsin'); return t; };
+const key = v => { if (!/^[0-9a-f]{64}$/.test(v)) throw new Bad('Parol notoʻgʻri yuborildi. Sahifani yangilang'); return v; };
+const pastDay = v => { if (!isDay(v)) throw new Bad('Sana notoʻgʻri'); if (v > today()) throw new Bad('Kelajak kuni uchun belgilab boʻlmaydi'); return v; };
+const month = v => { if (!isMonth(v)) throw new Bad('Oy notoʻgʻri'); return v; };
+const NAME = "trim(s.last_name || ' ' || s.first_name)";
+const groupOut = g => ({ ...g, days: JSON.parse(g.days), day_times: JSON.parse(g.day_times) });
+
+const routes = [];
+/** access: 'open' — hamma, 'user' — kirgan ustoz, 'admin' — faqat administrator */
+const on = (method, path, access, fn) => routes.push([method, new RegExp('^/api/' + path.replace(':id', '(\\d+)') + '$'), access, fn]);
+
+async function context(req, env, url) {
+  const db = env.DB, q = (sql, ...p) => db.prepare(sql).bind(...p);
+  const token = (req.headers.get('Authorization') || '').replace(/^Bearer /, '');
+  const me = /^[0-9a-f]{64}$/.test(token) ? await q(`SELECT t.id, t.name, t.login, t.is_admin FROM sessions s JOIN teachers t ON t.id=s.teacher_id
+    WHERE s.token_hash=? AND s.expires>? AND t.active=1`, await sha(token), Date.now()).first() : null;
+  let body = {};
+  if (req.method !== 'GET') {
+    const t = await req.text();
+    if (t.length > 65536) throw new Bad('Soʻrov juda katta', 413);
+    try { body = t ? JSON.parse(t) : {}; } catch { throw new Bad('Soʻrov notoʻgʻri'); }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Bad('Soʻrov notoʻgʻri');
+  }
+  const group = async id => {
+    const g = await q('SELECT * FROM groups WHERE id=?', Number(id) || 0).first();
+    if (!g || (!me.is_admin && g.teacher_id !== me.id)) throw new Bad('Guruh topilmadi', 404);
+    return g;
+  };
+  return {
+    env, db, q, me, body, token, query: Object.fromEntries(url.searchParams), ip: req.headers.get('CF-Connecting-IP') || 'local',
+    all: async (sql, ...p) => (await q(sql, ...p).all()).results,
+    group,
+    student: async id => {
+      const s = await q('SELECT * FROM students WHERE id=?', Number(id) || 0).first();
+      if (!s) throw new Bad('Oʻquvchi topilmadi', 404);
+      await group(s.group_id);
+      return s;
+    },
+    // Oddiy ustoz faqat oʻz guruhlarini koʻradi
+    scope: me?.is_admin ? '1=1' : `g.teacher_id = ${Number(me?.id) || 0}`,
+  };
+}
+const OK = { ok: true };
+
+/* ---------- Kirish ---------- */
+const empty = async c => !await c.q('SELECT 1 x FROM teachers LIMIT 1').first();
+on('GET', 'me', 'open', async c => ({ me: c.me, setup: !c.me && await empty(c), today: today() }));
+const ATT = 'Juda koʻp urinish. 15 daqiqadan keyin qayta urining';
+on('POST', 'setup', 'open', async c => {
+  if (!await empty(c)) throw new Bad('Tizim allaqachon sozlangan', 403);
+  const ip = 'ip:' + c.ip;
+  if (await blocked(c.db, [[ip, 20]])) throw new Bad(ATT, 429);
+  if (!c.env.SETUP_CODE || !await same(String(c.body.code ?? '').trim(), c.env.SETUP_CODE)) { await failed(c.db, [ip]); throw new Bad('Oʻrnatish kodi notoʻgʻri', 403); }
+  const [salt, pass] = await hashKey(key(c.body.key));
+  const r = await c.q('INSERT INTO teachers (name,login,salt,pass,is_admin) SELECT ?,?,?,?,1 WHERE NOT EXISTS (SELECT 1 FROM teachers)', str(c.body.name, 80, 'Ism'), str(c.body.login, 40, 'Login'), salt, pass).run();
+  if (!r.meta.changes) throw new Bad('Tizim allaqachon sozlangan', 403);
+  return { token: await createSession(c.db, r.meta.last_row_id) };
+});
+on('POST', 'login', 'open', async c => {
+  const login = str(c.body.login, 40), ip = 'ip:' + c.ip, lk = 'login:' + login.toLowerCase();
+  if (await blocked(c.db, [[ip, 20], [lk, 8]])) throw new Bad(ATT, 429);
+  const t = await c.q('SELECT * FROM teachers WHERE login=? AND active=1', login).first();
+  if (!await checkKey(key(c.body.key), t)) { await failed(c.db, [ip, lk]); throw new Bad('Login yoki parol notoʻgʻri', 401); }
+  await c.q('DELETE FROM attempts WHERE key=?', lk).run();
+  return { token: await createSession(c.db, t.id) };
+});
+on('POST', 'logout', 'user', async c => { await c.q('DELETE FROM sessions WHERE token_hash=?', await sha(c.token)).run(); return OK; });
+on('POST', 'password', 'user', async c => {
+  const lk = 'pass:' + c.me.id;
+  if (await blocked(c.db, [[lk, 8]])) throw new Bad(ATT, 429);
+  if (!await checkKey(key(c.body.old), await c.q('SELECT salt,pass FROM teachers WHERE id=?', c.me.id).first())) { await failed(c.db, [lk]); throw new Bad('Hozirgi parol notoʻgʻri', 403); }
+  const [salt, pass] = await hashKey(key(c.body.key));
+  await c.db.batch([c.q('UPDATE teachers SET salt=?, pass=? WHERE id=?', salt, pass, c.me.id), c.q('DELETE FROM sessions WHERE teacher_id=?', c.me.id)]);
+  return { token: await createSession(c.db, c.me.id) };
+});
+
+/* ---------- Ustozlar ---------- */
+on('GET', 'teachers', 'admin', c => c.all('SELECT id,name,login,is_admin,active FROM teachers ORDER BY active DESC, name'));
+on('POST', 'teachers', 'admin', async c => {
+  const [salt, pass] = await hashKey(key(c.body.key));
+  const r = await c.q('INSERT INTO teachers (name,login,salt,pass,is_admin) VALUES (?,?,?,?,?)', str(c.body.name, 80, 'Ism'), str(c.body.login, 40, 'Login'), salt, pass, c.body.is_admin ? 1 : 0).run();
+  return { id: r.meta.last_row_id };
+});
+on('PATCH', 'teachers/:id', 'admin', async (c, id) => {
+  const t = await c.q('SELECT * FROM teachers WHERE id=?', id).first(), b = c.body;
+  if (!t) throw new Bad('Ustoz topilmadi', 404);
+  if (t.id === c.me.id) throw new Bad('Oʻzingizni bu yerda oʻzgartira olmaysiz');
+  const [salt, pass] = b.key ? await hashKey(key(b.key)) : [t.salt, t.pass];
+  const Q = [c.q('UPDATE teachers SET name=?, is_admin=?, active=?, salt=?, pass=? WHERE id=?', b.name === undefined ? t.name : str(b.name, 80, 'Ism'),
+    b.is_admin === undefined ? t.is_admin : +!!b.is_admin, b.active === undefined ? t.active : +!!b.active, salt, pass, t.id)];
+  if (b.key || b.active === false) Q.push(c.q('DELETE FROM sessions WHERE teacher_id=?', t.id));
+  await c.db.batch(Q);
+  return OK;
+});
+
+/* ---------- Guruhlar ---------- */
+on('GET', 'groups', 'user', async c => (await c.all(`SELECT g.*, t.name teacher, (SELECT count(*) FROM students s WHERE s.group_id=g.id AND s.archived=0) n
+  FROM groups g LEFT JOIN teachers t ON t.id=g.teacher_id WHERE ${c.scope} ORDER BY g.name`)).map(groupOut));
+async function groupBody(c) {
+  const b = c.body, days = [...new Set((Array.isArray(b.days) ? b.days : []).map(Number))], dt = {};
+  if (days.some(d => !(Number.isInteger(d) && d >= 0 && d <= 6))) throw new Bad('Dars kunlari notoʻgʻri');
+  for (const d of days) { const t = time(b.day_times?.[d]); if (t) dt[d] = t; }
+  const teacher = b.teacher_id ? await c.q('SELECT id FROM teachers WHERE id=?', Number(b.teacher_id) || 0).first('id') : null;
+  if (b.teacher_id && !teacher) throw new Bad('Ustoz topilmadi');
+  return [str(b.name, 60, 'Guruh nomi'), teacher, JSON.stringify(days), time(b.time), JSON.stringify(dt)];
+}
+on('POST', 'groups', 'admin', async c => ({ id: (await c.q('INSERT INTO groups (name,teacher_id,days,time,day_times) VALUES (?,?,?,?,?)', ...await groupBody(c)).run()).meta.last_row_id }));
+on('PUT', 'groups/:id', 'admin', async (c, id) => { await c.group(id); await c.q('UPDATE groups SET name=?,teacher_id=?,days=?,time=?,day_times=? WHERE id=?', ...await groupBody(c), id).run(); return OK; });
+on('DELETE', 'groups/:id', 'admin', async (c, id) => {
+  if (await c.q('SELECT 1 x FROM students WHERE group_id=? LIMIT 1', id).first()) throw new Bad('Guruhda oʻquvchi bor (arxivdagilar ham). Avval ularni boshqa guruhga oʻtkazing');
+  await c.q('DELETE FROM groups WHERE id=?', id).run();
+  return OK;
+});
+
+/* ---------- Oʻquvchilar ---------- */
+on('GET', 'students', 'user', c => c.all(`SELECT s.*, ${NAME} name, g.name group_name FROM students s JOIN groups g ON g.id=s.group_id WHERE s.archived=? AND ${c.scope} ORDER BY name`, c.query.archived ? 1 : 0));
+async function studentBody(c) {
+  const b = c.body, g = await c.group(b.group_id), fee = Math.round(Number(b.fee || 0)), joined = str(b.joined, 10);
+  if (!(fee >= 0 && fee <= 1e9)) throw new Bad('Oylik toʻlov notoʻgʻri');
+  if (joined && !isDay(joined)) throw new Bad('Sana notoʻgʻri');
+  return [str(b.last_name, 40), str(b.first_name, 40, 'Ism'), str(b.phone, 30), g.id, fee, joined];
+}
+on('POST', 'students', 'user', async c => ({ id: (await c.q('INSERT INTO students (last_name,first_name,phone,group_id,fee,joined) VALUES (?,?,?,?,?,?)', ...await studentBody(c)).run()).meta.last_row_id }));
+on('PUT', 'students/:id', 'user', async (c, id) => { await c.student(id); await c.q('UPDATE students SET last_name=?,first_name=?,phone=?,group_id=?,fee=?,joined=? WHERE id=?', ...await studentBody(c), id).run(); return OK; });
+on('POST', 'students/:id/archive', 'user', async (c, id) => { await c.student(id); await c.q('UPDATE students SET archived=? WHERE id=?', c.body.archived ? 1 : 0, id).run(); return OK; });
+
+/* ---------- Davomat va faollik ---------- */
+on('GET', 'day', 'user', async c => {
+  const g = await c.group(c.query.group), d = pastDay(c.query.day);
+  return { group: groupOut(g), day: d, lesson: JSON.parse(g.days).includes(weekday(d)), students: await c.all(`SELECT s.id, ${NAME} name, a.status, x.value act,
+      (SELECT coalesce(sum(n),0) FROM coins c WHERE c.student_id=s.id AND c.day=?1 AND substr(c.auto_key,1,2) IN ('a|','n|')) coins
+    FROM students s LEFT JOIN attendance a ON a.student_id=s.id AND a.day=?1 LEFT JOIN activity x ON x.student_id=s.id AND x.day=?1
+    WHERE s.group_id=?2 AND (s.archived=0 OR a.status IS NOT NULL) ORDER BY name`, d, g.id) };
+});
+on('PUT', 'attendance', 'user', async c => {
+  const { status } = c.body, d = pastDay(c.body.day), s = await c.student(c.body.student_id);
+  if (status !== null && !['k', 'l', 'v', 'y'].includes(status)) throw new Bad('Belgi notoʻgʻri');
+  const r = await rules(c.db);
+  await c.db.batch([
+    status ? c.q('INSERT INTO attendance VALUES (?,?,?) ON CONFLICT DO UPDATE SET status=excluded.status', s.id, d, status) : c.q('DELETE FROM attendance WHERE student_id=? AND day=?', s.id, d),
+    ...markCoin(c.db, r, 'a', s.id, d, status),
+    ...(status === 'y' ? [c.q('DELETE FROM activity WHERE student_id=? AND day=?', s.id, d), ...markCoin(c.db, r, 'n', s.id, d, null)] : []),
+  ]);
+  return OK;
+});
+on('POST', 'attendance/rest', 'user', async c => {
+  const g = await c.group(c.body.group_id), d = pastDay(c.body.day), n = (await rules(c.db)).k;
+  const WHO = 'FROM students s WHERE s.group_id=?1 AND s.archived=0 AND NOT EXISTS (SELECT 1 FROM attendance WHERE student_id=s.id AND day=?2)';
+  await c.db.batch([
+    ...(n ? [c.q(`INSERT OR REPLACE INTO coins (student_id,n,day,auto_key,reason,created_at) SELECT s.id, ?3, ?2, 'a|' || ?2 || '|' || s.id, ?4, ?5 ${WHO}`, g.id, d, n, label('k'), Date.now())] : []),
+    c.q(`INSERT INTO attendance SELECT s.id, ?2, 'k' ${WHO}`, g.id, d),
+  ]);
+  return OK;
+});
+on('PUT', 'activity', 'user', async c => {
+  const { value } = c.body, d = pastDay(c.body.day), s = await c.student(c.body.student_id);
+  if (value !== null && !['ha', 'yoq'].includes(value)) throw new Bad('Belgi notoʻgʻri');
+  if (value && await c.q('SELECT status FROM attendance WHERE student_id=? AND day=?', s.id, d).first('status') === 'y') throw new Bad('Darsga kelmagan oʻquvchiga faollik belgilanmaydi');
+  await c.db.batch([
+    value ? c.q('INSERT INTO activity VALUES (?,?,?) ON CONFLICT DO UPDATE SET value=excluded.value', s.id, d, value) : c.q('DELETE FROM activity WHERE student_id=? AND day=?', s.id, d),
+    ...markCoin(c.db, await rules(c.db), 'n', s.id, d, value && 'act' + value),
+  ]);
+  return OK;
+});
+on('GET', 'register', 'user', async c => {
+  const g = await c.group(c.query.group), m = month(c.query.month), by = {}, dl = JSON.parse(g.days);
+  const marks = await c.all('SELECT a.* FROM attendance a JOIN students s ON s.id=a.student_id WHERE s.group_id=? AND a.day LIKE ?', g.id, m + '%');
+  const days = new Set(marks.map(x => x.day));
+  for (let i = 1; i <= 31; i++) { const d = `${m}-${String(i).padStart(2, '0')}`; if (isDay(d) && d <= today() && dl.includes(weekday(d))) days.add(d); }
+  for (const x of marks) (by[x.student_id] ??= {})[x.day] = x.status;
+  const L = await c.all(`SELECT s.id, ${NAME} name, s.archived FROM students s WHERE group_id=? ORDER BY name`, g.id);
+  return { days: [...days].sort(), students: L.filter(s => !s.archived || by[s.id]).map(s => ({ ...s, marks: by[s.id] || {} })) };
+});
+
+/* ---------- Tangalar ---------- */
+on('GET', 'ranking', 'user', c => c.all(`SELECT s.id, ${NAME} name, g.id group_id, g.name group_name, coalesce(sum(c.n),0) coins
+  FROM students s JOIN groups g ON g.id=s.group_id LEFT JOIN coins c ON c.student_id=s.id AND c.day LIKE ? WHERE s.archived=0 AND ${c.scope} GROUP BY s.id ORDER BY coins DESC, name`, month(c.query.month) + '%'));
+on('GET', 'students/:id/coins', 'user', async (c, id) => { const s = await c.student(id); return c.all('SELECT id,n,day,reason,auto_key IS NULL manual FROM coins WHERE student_id=? AND day LIKE ? ORDER BY day DESC, id DESC', s.id, month(c.query.month) + '%'); });
+on('POST', 'coins', 'user', async c => {
+  const s = await c.student(c.body.student_id), n = Number(c.body.n);
+  if (!Number.isInteger(n) || !n || Math.abs(n) > 1000) throw new Bad('Tanga soni −1000 dan 1000 gacha butun son boʻlsin');
+  await c.q('INSERT INTO coins (student_id,n,day,reason,created_at) VALUES (?,?,?,?,?)', s.id, n, today(), str(c.body.reason, 120) || (n > 0 ? 'Bonus' : 'Jarima'), Date.now()).run();
+  return OK;
+});
+on('DELETE', 'coins/:id', 'user', async (c, id) => {
+  const x = await c.q('SELECT * FROM coins WHERE id=?', id).first();
+  if (!x) throw new Bad('Yozuv topilmadi', 404);
+  await c.student(x.student_id);
+  if (x.auto_key) throw new Bad('Avtomatik tanga belgining oʻzi orqali oʻzgaradi');
+  await c.q('DELETE FROM coins WHERE id=?', id).run();
+  return OK;
+});
+
+/* ---------- Toʻlov ---------- */
+on('GET', 'payments', 'user', async c => {
+  const m = month(c.query.month), by = {};
+  const [L, P] = await Promise.all([c.all(`SELECT s.id, ${NAME} name, s.fee, s.archived, g.id group_id, g.name group_name FROM students s JOIN groups g ON g.id=s.group_id WHERE ${c.scope} ORDER BY name`),
+    c.all('SELECT id,student_id,amount,day FROM payments WHERE month=? ORDER BY day,id', m)]);
+  for (const x of P) (by[x.student_id] ??= []).push(x);
+  return L.map(s => ({ ...s, payments: by[s.id] || [], paid: (by[s.id] || []).reduce((a, x) => a + x.amount, 0) })).filter(s => !s.archived || s.paid);
+});
+const paid = (c, sid, m) => c.all('SELECT id,amount,day FROM payments WHERE student_id=? AND month=? ORDER BY day,id', sid, m);
+on('POST', 'payments', 'user', async c => {
+  const s = await c.student(c.body.student_id), m = month(c.body.month), amount = Number(c.body.amount), day = today();
+  if (!Number.isInteger(amount) || amount <= 0 || amount > 1e9) throw new Bad('Summani toʻgʻri kiriting');
+  await c.db.batch([c.q('INSERT INTO payments (student_id,month,amount,day,teacher_id) VALUES (?,?,?,?,?)', s.id, m, amount, day, c.me.id),
+    ...await paymentCoin(c.db, s, m, [...await paid(c, s.id, m), { amount, day }])]);
+  return OK;
+});
+on('DELETE', 'payments/:id', 'user', async (c, id) => {
+  const x = await c.q('SELECT * FROM payments WHERE id=?', id).first();
+  if (!x) throw new Bad('Toʻlov topilmadi', 404);
+  const s = await c.student(x.student_id);
+  await c.db.batch([c.q('DELETE FROM payments WHERE id=?', x.id), ...await paymentCoin(c.db, s, x.month, (await paid(c, s.id, x.month)).filter(p => p.id !== x.id))]);
+  return OK;
+});
+
+/* ---------- Bosh sahifa va qoidalar ---------- */
+on('GET', 'home', 'user', async c => {
+  const d = today(), w = weekday(d);
+  const G = await c.all(`SELECT g.*, count(s.id) n, count(a.status) marked, coalesce(sum(a.status<>'y'),0) came, coalesce(sum(a.status='y'),0) absent
+    FROM groups g LEFT JOIN students s ON s.group_id=g.id AND s.archived=0 LEFT JOIN attendance a ON a.student_id=s.id AND a.day=? WHERE ${c.scope} GROUP BY g.id`, d);
+  const money = await c.q(`SELECT coalesce(sum(fee),0) expected, coalesce(sum(min(fee,paid)),0) got, coalesce(sum(paid<fee),0) debtors FROM (
+    SELECT s.fee, (SELECT coalesce(sum(amount),0) FROM payments WHERE student_id=s.id AND month=?) paid
+    FROM students s JOIN groups g ON g.id=s.group_id WHERE s.archived=0 AND s.fee>0 AND ${c.scope})`, d.slice(0, 7)).first();
+  return { money, groups: G.map(groupOut).filter(g => g.days.includes(w)).map(g => ({ ...g, time: g.day_times[w] || g.time })).sort((a, b) => (a.time || '99').localeCompare(b.time || '99')) };
+});
+on('GET', 'rules', 'user', async c => { const r = await rules(c.db); return RULES.map(([k, l, def]) => ({ key: k, label: l, def, value: r[k] })); });
+on('PUT', 'rules', 'admin', async c => {
+  const out = {};
+  for (const [k] of RULES) { const v = Number(c.body[k]); if (!Number.isInteger(v) || Math.abs(v) > 1000) throw new Bad('Qiymat −1000 dan 1000 gacha butun son boʻlsin'); out[k] = v; }
+  await c.q("INSERT INTO settings VALUES ('rules',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", JSON.stringify(out)).run();
+  return OK;
+});
+
+async function handle(req, env) {
+  const url = new URL(req.url);
+  for (const [method, re, access, fn] of routes) {
+    const m = method === req.method && url.pathname.match(re);
+    if (!m) continue;
+    const c = await context(req, env, url);
+    if (access !== 'open' && !c.me) throw new Bad('Avval tizimga kiring', 401);
+    if (access === 'admin' && !c.me.is_admin) throw new Bad('Bu amal faqat administrator uchun', 403);
+    return fn(c, m[1] && Number(m[1]));
+  }
+  throw new Bad('Topilmadi', 404);
+}
+
+export default {
+  async fetch(req, env) {
+    const H = { 'Access-Control-Allow-Origin': env.SITE_ORIGIN, 'Vary': 'Origin', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
+    if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: { ...H, 'Access-Control-Allow-Methods': 'GET,POST,PUT,PATCH,DELETE', 'Access-Control-Allow-Headers': 'Authorization,Content-Type', 'Access-Control-Max-Age': '86400' } });
+    let status = 200, out;
+    try { out = await handle(req, env); }
+    catch (e) {
+      if (e instanceof Bad) { status = e.code; out = { error: e.message }; }
+      else if (/UNIQUE constraint/.test(e.message)) { status = 409; out = { error: 'Bunday nom yoki login allaqachon bor' }; }
+      else { console.error(e); status = 500; out = { error: 'Serverda xatolik yuz berdi' }; }
+    }
+    return Response.json(out, { status, headers: H });
+  },
+  scheduled: (e, env) => closePreviousMonth(env.DB),
+};
