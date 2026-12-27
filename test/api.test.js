@@ -136,3 +136,23 @@ test('jurnal: maksimal baho, CW/HW chegarasi, dars raqami va ruxsat', async () =
   r = (await a('GET', `/api/register?group=${g1}&month=${M}`)).body;
   assert.equal(r.students[0].cw[D], undefined);
 });
+
+test('dars jadvali: sanadan boshlab amal qiladi, eski sanalar oʻzgarmaydi', async () => {
+  const { a, u, g1, g2 } = await setup();
+  const put = (body, c = a) => c('PUT', '/api/schedule', { group_id: g1, ...body });
+  assert.equal((await put({ from: '2026-02-30', days: [1] })).code, 400);
+  assert.equal((await put({ from: '2026-01-01', days: [] })).code, 400);
+  assert.equal((await put({ from: '2026-01-01', days: [0] })).code, 400);
+  assert.equal((await put({ from: '2026-01-01', days: [1] }, u)).code, 404);
+  assert.equal((await u('PUT', '/api/schedule', { group_id: g2, from: D, days: [6] })).code, 200);
+  assert.equal((await put({ from: '2026-01-12', days: [2, 4] })).code, 200);
+  const days = (await a('GET', `/api/register?group=${g1}&month=2026-01`)).body.days.map(d => new Date(d).getUTCDay() + ':' + d.slice(8));
+  assert.deepEqual(days.filter(x => x.split(':')[1] < '12').map(x => x[0]), ['1', '3']);
+  assert.ok(days.filter(x => x.split(':')[1] >= '12').every(x => x[0] === '2' || x[0] === '4'));
+  // administrator guruhni tahrirlasa, jadval tarixi saqlanadi
+  await a('PUT', '/api/groups/' + g1, { name: 'G1', days: [5] });
+  const g = (await a('GET', '/api/groups')).body.find(x => x.id === g1);
+  assert.deepEqual([g.base, g.days, g.plan.length], [[1, 3], [2, 4], 1]);
+  assert.equal((await put({ from: '2026-01-05', days: [6] })).code, 200);
+  assert.deepEqual((await a('GET', '/api/groups')).body.find(x => x.id === g1).plan.map(p => p.from), ['2026-01-05']);
+});

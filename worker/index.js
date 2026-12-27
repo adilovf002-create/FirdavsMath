@@ -1,4 +1,4 @@
-import { today, weekday, isDay, isMonth } from './dates.js';
+import { today, weekday, isDay, isMonth, daysOn } from './dates.js';
 import { hashKey, checkKey, same, createSession, sha, blocked, failed } from './auth.js';
 import { RULES, rules, label, markCoin, paymentCoin, closePreviousMonth } from './coins.js';
 
@@ -13,7 +13,7 @@ const key = v => { if (!/^[0-9a-f]{64}$/.test(v)) throw new Bad('Parol notoʻgʻ
 const pastDay = v => { if (!isDay(v)) throw new Bad('Sana notoʻgʻri'); if (v > today()) throw new Bad('Kelajak kuni uchun belgilab boʻlmaydi'); return v; };
 const month = v => { if (!isMonth(v)) throw new Bad('Oy notoʻgʻri'); return v; };
 const NAME = "trim(s.last_name || ' ' || s.first_name)";
-const groupOut = g => ({ ...g, days: JSON.parse(g.days), day_times: JSON.parse(g.day_times) });
+const groupOut = g => ({ ...g, days: daysOn(g, today()), base: JSON.parse(g.days), plan: JSON.parse(g.plan || '[]'), day_times: JSON.parse(g.day_times) });
 
 const routes = [];
 /** access: 'open' — hamma, 'user' — kirgan ustoz, 'admin' — faqat administrator */
@@ -115,7 +115,7 @@ async function groupBody(c) {
   return [str(b.name, 60, 'Guruh nomi'), teacher, JSON.stringify(days), time(b.time), JSON.stringify(dt)];
 }
 on('POST', 'groups', 'admin', async c => ({ id: (await c.q('INSERT INTO groups (name,teacher_id,days,time,day_times) VALUES (?,?,?,?,?)', ...await groupBody(c)).run()).meta.last_row_id }));
-on('PUT', 'groups/:id', 'admin', async (c, id) => { await c.group(id); await c.q('UPDATE groups SET name=?,teacher_id=?,days=?,time=?,day_times=? WHERE id=?', ...await groupBody(c), id).run(); return OK; });
+on('PUT', 'groups/:id', 'admin', async (c, id) => { await c.group(id); await c.q(`UPDATE groups SET name=?,teacher_id=?,days=CASE WHEN plan='[]' THEN ? ELSE days END,time=?,day_times=? WHERE id=?`, ...await groupBody(c), id).run(); return OK; });
 on('DELETE', 'groups/:id', 'admin', async (c, id) => {
   if (await c.q('SELECT 1 x FROM students WHERE group_id=? LIMIT 1', id).first()) throw new Bad('Guruhda oʻquvchi bor (arxivdagilar ham). Avval ularni boshqa guruhga oʻtkazing');
   await c.q('DELETE FROM groups WHERE id=?', id).run();
@@ -137,7 +137,7 @@ on('POST', 'students/:id/archive', 'user', async (c, id) => { await c.student(id
 /* ---------- Davomat va faollik ---------- */
 on('GET', 'day', 'user', async c => {
   const g = await c.group(c.query.group), d = pastDay(c.query.day);
-  return { group: groupOut(g), day: d, lesson: JSON.parse(g.days).includes(weekday(d)), students: await c.all(`SELECT s.id, ${NAME} name, a.status, x.value act,
+  return { group: groupOut(g), day: d, lesson: daysOn(g, d).includes(weekday(d)), students: await c.all(`SELECT s.id, ${NAME} name, a.status, x.value act,
       (SELECT coalesce(sum(n),0) FROM coins c WHERE c.student_id=s.id AND c.day=?1 AND substr(c.auto_key,1,2) IN ('a|','n|')) coins
     FROM students s LEFT JOIN attendance a ON a.student_id=s.id AND a.day=?1 LEFT JOIN activity x ON x.student_id=s.id AND x.day=?1
     WHERE s.group_id=?2 AND (s.archived=0 OR a.status IS NOT NULL) ORDER BY name`, d, g.id) };
@@ -172,15 +172,27 @@ on('PUT', 'activity', 'user', async c => {
   ]);
   return OK;
 });
+/* ---------- Dars jadvali ---------- */
+on('PUT', 'schedule', 'user', async c => {
+  const g = await c.group(c.body.group_id), from = c.body.from;
+  if (!isDay(from)) throw new Bad('Sana notoʻgʻri');
+  const days = [...new Set((Array.isArray(c.body.days) ? c.body.days : []).map(Number))].sort();
+  if (!days.length || days.some(d => !(Number.isInteger(d) && d >= 1 && d <= 6))) throw new Bad('Dushanbadan shanbagacha kamida bitta kunni tanlang');
+  // Shu sanadan boshlab yangi jadval: undan keyingi eski oʻzgarishlar bekor boʻladi
+  const plan = [...JSON.parse(g.plan).filter(p => p.from < from), { from, days }];
+  await c.q('UPDATE groups SET plan=? WHERE id=?', JSON.stringify(plan), g.id).run();
+  return OK;
+});
+
 /* ---------- Jurnal: davomat, CW va HW ---------- */
 on('GET', 'register', 'user', async c => {
-  const g = await c.group(c.query.group), m = month(c.query.month), first = m + '-01', by = {}, dl = JSON.parse(g.days);
+  const g = await c.group(c.query.group), m = month(c.query.month), first = m + '-01', by = {};
   const [marks, grades, rows] = await Promise.all([
     c.all('SELECT a.* FROM attendance a JOIN students s ON s.id=a.student_id WHERE s.group_id=? AND a.day LIKE ?', g.id, m + '%'),
     c.all('SELECT x.* FROM grades x JOIN students s ON s.id=x.student_id WHERE s.group_id=? AND x.day LIKE ?', g.id, m + '%'),
     c.all('SELECT day,num,cw,hw,cw_max,hw_max FROM lessons WHERE group_id=? AND day LIKE ?', g.id, m + '%')]);
   const days = new Set([...marks, ...grades, ...rows].map(x => x.day));
-  for (let i = 1; i <= 31; i++) { const d = `${m}-${String(i).padStart(2, '0')}`; if (isDay(d) && d <= today() && dl.includes(weekday(d))) days.add(d); }
+  for (let i = 1; i <= 31; i++) { const d = `${m}-${String(i).padStart(2, '0')}`; if (isDay(d) && d <= today() && daysOn(g, d).includes(weekday(d))) days.add(d); }
   const of = id => by[id] ??= { marks: {}, cw: {}, hw: {} };
   for (const x of marks) of(x.student_id).marks[x.day] = x.status;
   for (const x of grades) of(x.student_id)[x.kind][x.day] = x.score;

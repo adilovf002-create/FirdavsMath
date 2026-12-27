@@ -20,6 +20,10 @@ const CYCLE = [null, 'k', 'y', 'l', 'v'];
 const legend = () => `<div class="legend sm">${CYCLE.slice(1).map(k => `<span><i class="mk ${k}">${STATUS[k][2]}</i>${STATUS[k][0]} (${STATUS[k][1]})</span>`).join('')}</div>`;
 const mkHtml = k => k ? `<span class="mk ${k}">${STATUS[k][2]}</span>` : '<span class="mute">·</span>';
 
+/* Guruhning shu sanada amal qiladigan dars kunlari (server bilan bir xil qoida) */
+const daysOn = (g, d) => g.plan.reduce((now, p) => p.from <= d ? p.days : now, g.base);
+const WEEK = [1, 2, 3, 4, 5, 6];
+const dmy = d => `${d.slice(8)}.${d.slice(5, 7)}.${d.slice(0, 4)}`;
 const st = { me: null, today: '', group: null, month: '', archived: false };
 
 /* Kirish belgisi shu brauzerda saqlanadi */
@@ -59,11 +63,12 @@ dlg.addEventListener('click', e => { if (e.target === dlg || e.target.closest('[
 
 /* ---------- Sahifalar ---------- */
 const I = {
+  jadval: '<rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/>',
   bugun: '<path d="M4 11l8-7 8 7v9H4z"/><path d="M10 20v-6h4v6"/>', jurnal: '<path d="M9 11l3 3 8-8"/><path d="M20 12v8H4V4h10"/>',
   tangalar: '<circle cx="12" cy="12" r="8.5"/><path d="M12 8v8M9.5 10h5M9.5 14h5"/>', tolov: '<rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10.5h18M7 15h3"/>',
   oquvchilar: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.6 3.4-5.5 6.5-5.5s5.7 1.9 6.5 5.5M16 4.8a3.5 3.5 0 0 1 0 6.6M18 15c2 .7 3.1 2.4 3.5 5"/>', sozlamalar: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
 };
-const PAGES = [['bugun', 'Bugun'], ['jurnal', 'Jurnal'], ['tangalar', 'Tangalar'], ['tolov', 'Toʻlov'], ['oquvchilar', 'Oʻquvchilar'], ['sozlamalar', 'Sozlamalar']];
+const PAGES = [['bugun', 'Bugun'], ['jurnal', 'Jurnal'], ['jadval', 'Dars jadvalim'], ['tangalar', 'Tangalar'], ['tolov', 'Toʻlov'], ['oquvchilar', 'Oʻquvchilar'], ['sozlamalar', 'Sozlamalar']];
 const page = () => { const h = location.hash.slice(1).replace('davomat', 'jurnal'); return PAGES.some(p => p[0] === h) ? h : 'bugun'; };
 const head = (t, sub, right = '') => `<div class="head"><div><h1>${t}</h1>${sub ? `<p class="mute">${sub}</p>` : ''}</div><div class="bar">${right}</div></div>`;
 const monthNav = () => `<span class="nav"><button data-a="mon" data-v="-1" aria-label="Oldingi oy">‹</button><b>${monName(st.month)}</b><button data-a="mon" data-v="1" aria-label="Keyingi oy" ${st.month >= st.today.slice(0, 7) ? 'disabled' : ''}>›</button></span>`;
@@ -105,20 +110,20 @@ const VIEW = {
     const G = await get('groups'); if (!G.length) return head('Jurnal') + noGroups();
     if (!G.some(g => g.id === st.group)) st.group = G[0].id;
     const g = G.find(x => x.id === st.group), m = st.month, r = await get(`register?group=${g.id}&month=${m}`);
-    /* Ustunlar: oydagi dars kunlari, belgi qoʻyilgan kunlar va bugun */
+    /* Ustunlar: jadvaldagi dars kunlari va belgi qoʻyilgan kunlar */
     const set = new Set(r.days);
-    for (let d = m + '-01'; d.startsWith(m); d = shiftDay(d, 1)) if (g.days.includes(wd(d)) || d === st.today) set.add(d);
+    for (let d = m + '-01'; d.startsWith(m); d = shiftDay(d, 1)) if (daysOn(g, d).includes(wd(d))) set.add(d);
     const days = [...set].sort();
     /* Nechanchi dars: qoʻlda kiritilgani ustun, qolgani ketma-ket sanaladi */
     let n = r.base; const num = {};
     for (const d of days) {
-      const held = r.students.some(s => d in s.marks || d in s.cw || d in s.hw) || (d >= st.today && g.days.includes(wd(d)));
+      const held = r.students.some(s => d in s.marks || d in s.cw || d in s.hw) || (d >= st.today && daysOn(g, d).includes(wd(d)));
       if (r.lessons[d]?.num) n = num[d] = r.lessons[d].num; else if (held) num[d] = ++n;
     }
     cache.j = { lessons: r.lessons, students: r.students, num };
-    const now = d => d === st.today ? 'now' : '';
+    const now = d => d === st.today ? 'now' : '', last = days.filter(d => d <= st.today).pop();
     const dm = d => `${d.slice(8)}.${d.slice(5, 7)}`;
-    const top = d => `<th colspan="3" class="day ${now(d)}"><button class="hd" data-a="lesson" data-v="${d}"><b>${dm(d)}</b><span>${WS[wd(d)]}${num[d] ? ` · ${num[d]}-dars` : ''}</span></button></th>`;
+    const top = d => `<th colspan="3" class="day ${now(d)} ${d === last ? 'last' : ''}"><button class="hd" data-a="lesson" data-v="${d}"><b>${dm(d)}</b><span>${WS[wd(d)]}${num[d] ? ` · ${num[d]}-dars` : ''}</span></button></th>`;
     const sub = d => { const l = r.lessons[d] || {}; const none = d > st.today || !r.students.some(s => !s.archived && !s.marks[d]); return `<th class="day ${now(d)}">Davomat<button class="all" data-a="allK" data-v="${d}" title="Belgilanmaganlarning hammasiga 1 qoʻyish" ${none ? 'disabled' : ''}>Hammaga 1</button></th>` + ['cw', 'hw'].map(k => `<th class="gc ${now(d)}"><label class="hf"><b>${k.toUpperCase()}:</b><input class="hi" data-c="lesson" data-f="${k}" data-day="${d}" value="${esc(l[k])}" maxlength="30" placeholder="kod" autocomplete="off" enterkeyhint="next" aria-label="${k.toUpperCase()} mavzu kodi, ${dayName(d)}"></label><label class="hf"><span>max</span><input class="hi" type="number" inputmode="numeric" min="1" max="1000" step="1" data-c="lesson" data-f="${k}_max" data-day="${d}" value="${l[k + '_max'] ?? ''}" placeholder="—" enterkeyhint="next" aria-label="${k.toUpperCase()} maksimal baho, ${dayName(d)}"></label></th>`).join(''); };
     const cells = (s, d) => {
       const x = s.marks[d], l = r.lessons[d] || {}, off = d > st.today ? 'disabled' : '', who = `${esc(s.name)}, ${dayName(d)}`;
@@ -131,7 +136,21 @@ const VIEW = {
       legend() +
       `<div class="card scroll" data-key="${g.id}-${m}"><table class="reg num"><thead><tr><th class="nm" rowspan="2">Oʻquvchi</th>${days.map(top).join('')}<th rowspan="2" class="day">Keldi</th><th rowspan="2">Kelmadi</th><th rowspan="2" class="day">CW<br>oʻrtacha</th><th rowspan="2">HW<br>oʻrtacha</th></tr><tr>${days.map(sub).join('')}</tr></thead><tbody>${r.students.map(s => { const v = Object.values(s.marks), no = v.filter(x => x === 'y').length;
         return `<tr><td class="nm">${esc(s.name)}</td>${days.map(d => cells(s, d)).join('')}<td class="day came"><b>${v.length - no}</b></td><td class="miss ${no ? 'red' : ''}"><b>${no}</b></td><td class="day"><b data-stat="cw" data-id="${s.id}"></b></td><td><b data-stat="hw" data-id="${s.id}"></b></td></tr>`; }).join('')}</tbody><tfoot><tr><td class="nm">Guruh oʻrtachasi</td>${days.map(d => `<td class="day"></td><td><b data-stat="cw" data-day="${d}"></b></td><td><b data-stat="hw" data-day="${d}"></b></td>`).join('')}<td class="day"></td><td></td><td class="day"><b data-stat="cw"></b></td><td><b data-stat="hw"></b></td></tr></tfoot></table></div>`
-      : `<div class="card empty">${r.students.length ? 'Bu oyda dars yoʻq.' : 'Bu guruhda oʻquvchi yoʻq.<br><button class="pri" data-a="studentNew">Oʻquvchi qoʻshish</button>'}</div>`);
+      : `<div class="card empty">${r.students.length ? 'Bu oyda dars yoʻq.<br><a href="#jadval">Dars jadvalim boʻlimida kunlarni belgilang</a>' : 'Bu guruhda oʻquvchi yoʻq.<br><button class="pri" data-a="studentNew">Oʻquvchi qoʻshish</button>'}</div>`);
+  },
+  async jadval() {
+    const G = await get('groups'); if (!G.length) return head('Dars jadvalim') + noGroups();
+    if (!G.some(g => g.id === st.group)) st.group = G[0].id;
+    const g = G.find(x => x.id === st.group); cache.plan = g;
+    const names = L => L.length ? L.slice().sort((a, b) => (a || 7) - (b || 7)).map(d => WD[d]).join(', ') : 'kun belgilanmagan';
+    const history = [{ from: '', days: g.base }, ...g.plan];
+    const current = history.reduce((n, p, i) => p.from <= st.today ? i : n, 0);
+    return head('Dars jadvalim') + `<div class="chips" role="group" aria-label="Guruh">${G.map(x => chip('group', `data-id="${x.id}"`, x.id === g.id, esc(x.name))).join('')}</div>
+      <div class="stack" style="max-width:640px"><form id="plan" class="card pad"><h2>Hafta kunlari</h2>
+      <div class="week">${WEEK.map(d => `<label><input type="checkbox" name="days" value="${d}" ${g.days.includes(d) ? 'checked' : ''}><span>${WD[d]}</span></label>`).join('')}</div>
+      <label>Qaysi sanadan boshlab amal qiladi<input name="from" type="date" required value="${st.today}"></label>
+      <p class="err" role="alert"></p><button class="pri">Jadvalni saqlash</button></form>
+      <div class="card">${history.map((p, i) => `<div class="row"><div class="grow"><b>${p.from ? dmy(p.from) + ' dan' : 'Boshlangʻich jadval'}</b><div class="mute sm">${names(p.days)}</div></div>${i === current ? '<span class="tag">Hozir amalda</span>' : ''}</div>`).reverse().join('')}</div></div>`;
   },
   async tangalar() {
     const [G, all] = await Promise.all([get('groups'), get('ranking?month=' + st.month)]); if (!G.length) return head('Tangalar') + noGroups();
@@ -182,7 +201,7 @@ async function groupForm(g) {
   const T = await get('teachers');
   form(g ? 'Guruhni tahrirlash' : 'Yangi guruh', `<label>Guruh nomi<input name="name" required maxlength="60" value="${esc(g?.name)}"></label>
     <label>Ustozi<select name="teacher_id"><option value="">Biriktirilmagan</option>${T.filter(t => t.active || t.id === g?.teacher_id).map(t => `<option value="${t.id}" ${t.id === g?.teacher_id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></label>
-    <div><p class="sm mute" style="margin-bottom:6px">Dars kunlari</p><div class="days">${[1, 2, 3, 4, 5, 6, 0].map(d => `<label><input type="checkbox" name="days" value="${d}" aria-label="${WD[d]}" ${g?.days.includes(d) ? 'checked' : ''}><span>${WS[d]}</span></label>`).join('')}</div></div>
+    ${g?.plan.length ? '<p class="sm mute">Dars kunlari «Dars jadvalim» boʻlimida oʻzgartiriladi.</p>' : ''}<div ${g?.plan.length ? 'hidden' : ''}><p class="sm mute" style="margin-bottom:6px">Dars kunlari</p><div class="days">${[1, 2, 3, 4, 5, 6, 0].map(d => `<label><input type="checkbox" name="days" value="${d}" aria-label="${WD[d]}" ${g?.days.includes(d) ? 'checked' : ''}><span>${WS[d]}</span></label>`).join('')}</div></div>
     <label>Dars vaqti<input name="time" type="time" value="${esc(g?.time)}"></label>
     <details><summary class="sm">Ayrim kunlarda boshqa vaqt</summary><div class="two" style="margin-top:10px">${[1, 2, 3, 4, 5, 6, 0].map(d => `<label>${WD[d]}<input type="time" name="t${d}" value="${esc(g?.day_times[d])}"></label>`).join('')}</div></details>
     ${g && !g.n ? `<button type="button" class="link dan" data-a="groupDel" data-id="${g.id}">Guruhni oʻchirish</button>` : ''}`,
@@ -349,6 +368,13 @@ document.addEventListener('change', e => {
   if (c === 'group') st.group = +v || null;
   render();
 });
+document.addEventListener('submit', async e => {
+  const f = e.target; if (f.id !== 'plan') return;
+  e.preventDefault(); const b = $('.pri', f), d = new FormData(f); b.disabled = true;
+  try { await api('PUT', 'schedule', { group_id: cache.plan.id, from: d.get('from'), days: d.getAll('days').map(Number) }); toast('Jadval saqlandi'); await render(); }
+  catch (x) { $('.err', f).textContent = x.message; b.disabled = false; }
+});
+
 // Enter bosilganda keyingi oʻquvchining shu katagiga oʻtadi
 document.addEventListener('keydown', e => {
   const x = e.target, c = x.dataset?.c; if (e.key !== 'Enter' || (c !== 'grade' && c !== 'lesson')) return;
@@ -378,7 +404,7 @@ async function render() {
     const f = document.activeElement?.dataset, sel = f?.a && f.id ? `main [data-a="${f.a}"][data-id="${f.id}"]${f.v ? `[data-v="${f.v}"]` : ''}` : '';
     $('main').innerHTML = h; $('main').className = p; closePick(); updateStats();
     const box = $('main .scroll');
-    if (box) { box.style.setProperty('--row1', $('thead tr', box).offsetHeight + 'px'); if (pos && pos[0] === box.dataset.key) { box.scrollLeft = pos[1]; box.scrollTop = pos[2]; } else { const t = $('th.now', box); if (t) box.scrollLeft = Math.min(t.offsetLeft + t.offsetWidth - box.clientWidth + 8, t.offsetLeft - $('th.nm', box).offsetWidth); } }
+    if (box) { box.style.setProperty('--row1', $('thead tr', box).offsetHeight + 'px'); if (pos && pos[0] === box.dataset.key) { box.scrollLeft = pos[1]; box.scrollTop = pos[2]; } else { const t = $('th.now', box) || $('th.last', box); if (t) box.scrollLeft = Math.min(t.offsetLeft + t.offsetWidth - box.clientWidth + 8, t.offsetLeft - $('th.nm', box).offsetWidth); } }
     for (const c of document.querySelectorAll('main .chips [aria-pressed="true"]')) c.parentElement.scrollLeft = c.offsetLeft - c.parentElement.offsetLeft - 40;
     if (sel) $(sel)?.focus({ preventScroll: true });
   } catch (x) { if (n === seq && st.me) $('main').innerHTML = `<div class="card empty">${esc(x.message)}<br><button data-a="retry">Qayta urinish</button></div>`; }
