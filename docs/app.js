@@ -76,16 +76,16 @@ function schoolMonths() {
 }
 const chip = (act, attr, on, text) => `<button class="chip" data-a="${act}" ${attr} aria-pressed="${on}">${text}</button>`;
 /* Oʻrtacha foiz: qoʻyilgan baholar yigʻindisi / ularning maksimal yigʻindisi */
-function percent(students, k) {
+function percent(students, k, day) {
   let got = 0, max = 0;
-  for (const s of students) for (const [d, x] of Object.entries(s[k])) { const m = cache.j.lessons[d]?.[k + '_max']; if (m) { got += x; max += m; } }
+  for (const s of students) for (const [d, x] of Object.entries(s[k])) { if (day && d !== day) continue; const m = cache.j.lessons[d]?.[k + '_max']; if (m) { got += x; max += m; } }
   return max ? Math.round(got / max * 100) + '%' : '—';
 }
 function updateStats() {
   if (!$('main [data-stat]')) return;
   for (const e of document.querySelectorAll('main [data-stat]')) {
     const id = +e.dataset.id;
-    e.textContent = percent(id ? cache.j.students.filter(s => s.id === id) : cache.j.students, e.dataset.stat);
+    e.textContent = percent(id ? cache.j.students.filter(s => s.id === id) : cache.j.students, e.dataset.stat, e.dataset.day);
   }
 }
 const inGroup = L => st.group ? L.filter(x => x.group_id === st.group) : L;
@@ -118,13 +118,11 @@ const VIEW = {
     const now = d => d === st.today ? 'now' : '';
     const dm = d => `${d.slice(8)}.${d.slice(5, 7)}`;
     const top = d => `<th colspan="3" class="day ${now(d)}"><button class="hd" data-a="lesson" data-v="${d}"><b>${dm(d)}</b><span>${WS[wd(d)]}${num[d] ? ` · ${num[d]}-dars` : ''}</span></button></th>`;
-    const sub = d => { const l = r.lessons[d] || {}; const none = d > st.today || !r.students.some(s => !s.archived && !s.marks[d]); return `<th class="day ${now(d)}">Davomat<button class="all" data-a="allK" data-v="${d}" title="Belgilanmaganlarning hammasiga 1 qoʻyish" ${none ? 'disabled' : ''}>Hammaga 1</button></th>` + ['cw', 'hw'].map(k => `<th class="gc ${now(d)}"><button class="hd" data-a="lesson" data-v="${d}"><b>${k.toUpperCase()}: ${esc(l[k]) || '—'}</b><span>${l[k + '_max'] ? `max ${l[k + '_max']}` : 'max kiriting'}</span></button></th>`).join(''); };
+    const sub = d => { const l = r.lessons[d] || {}; const none = d > st.today || !r.students.some(s => !s.archived && !s.marks[d]); return `<th class="day ${now(d)}">Davomat<button class="all" data-a="allK" data-v="${d}" title="Belgilanmaganlarning hammasiga 1 qoʻyish" ${none ? 'disabled' : ''}>Hammaga 1</button></th>` + ['cw', 'hw'].map(k => `<th class="gc ${now(d)}"><label class="hf"><b>${k.toUpperCase()}:</b><input class="hi" data-c="lesson" data-f="${k}" data-day="${d}" value="${esc(l[k])}" maxlength="30" placeholder="kod" autocomplete="off" enterkeyhint="next" aria-label="${k.toUpperCase()} mavzu kodi, ${dayName(d)}"></label><label class="hf"><span>max</span><input class="hi" type="number" inputmode="numeric" min="1" max="1000" step="1" data-c="lesson" data-f="${k}_max" data-day="${d}" value="${l[k + '_max'] ?? ''}" placeholder="—" enterkeyhint="next" aria-label="${k.toUpperCase()} maksimal baho, ${dayName(d)}"></label></th>`).join(''); };
     const cells = (s, d) => {
       const x = s.marks[d], l = r.lessons[d] || {}, off = d > st.today ? 'disabled' : '', who = `${esc(s.name)}, ${dayName(d)}`;
       return `<td class="day ${now(d)}"><button class="cell" data-a="cell" data-id="${s.id}" data-v="${d}" aria-label="${who}: ${x ? STATUS[x][0] : 'belgilanmagan'}" ${off}>${mkHtml(x)}</button></td>` +
-        ['cw', 'hw'].map(k => `<td class="gc ${now(d)}">${l[k + '_max']
-          ? `<input class="gr" type="number" inputmode="numeric" min="0" max="${l[k + '_max']}" step="1" value="${s[k][d] ?? ''}" data-c="grade" data-id="${s.id}" data-day="${d}" data-k="${k}" aria-label="${who}, ${k.toUpperCase()}" ${off}>`
-          : `<button class="cell wide" data-a="lesson" data-v="${d}" aria-label="${k.toUpperCase()}: avval maksimal bahoni kiriting" ${off}><span class="mute">·</span></button>`}</td>`).join('');
+        ['cw', 'hw'].map(k => `<td class="gc ${now(d)}"><input class="gr" type="number" inputmode="numeric" min="0" max="${l[k + '_max'] ?? ''}" step="1" value="${s[k][d] ?? ''}" data-c="grade" data-id="${s.id}" data-day="${d}" data-k="${k}" enterkeyhint="next" aria-label="${who}, ${k.toUpperCase()}" ${off}></td>`).join('');
     };
     return head('Jurnal', 'Davomat, CW (sinf ishi) va HW (uy vazifasi)') +
       `<div class="chips" role="group" aria-label="Guruh">${G.map(x => chip('group', `data-id="${x.id}"`, x.id === g.id, esc(x.name))).join('')}</div>` +
@@ -132,7 +130,7 @@ const VIEW = {
       legend() + '<p class="mute sm hint">Katakni bossangiz belgi almashadi. Sichqonchaning oʻng tugmasi 0, 1, 2, 3 ustunini ochadi.</p>' +
       `<p class="total">Guruhning ${MON[+m.slice(5) - 1]} oyidagi oʻrtacha koʻrsatkichi: <span>CW <b data-stat="cw"></b></span><span>HW <b data-stat="hw"></b></span></p>` +
       `<div class="card scroll" data-key="${g.id}-${m}"><table class="reg num"><thead><tr><th class="nm" rowspan="2">Oʻquvchi</th>${days.map(top).join('')}<th rowspan="2" class="day">Keldi</th><th rowspan="2">Kelmadi</th><th rowspan="2" class="day">CW<br>oʻrtacha</th><th rowspan="2">HW<br>oʻrtacha</th></tr><tr>${days.map(sub).join('')}</tr></thead><tbody>${r.students.map(s => { const v = Object.values(s.marks), no = v.filter(x => x === 'y').length;
-        return `<tr><td class="nm">${esc(s.name)}</td>${days.map(d => cells(s, d)).join('')}<td class="day came"><b>${v.length - no}</b></td><td class="miss ${no ? 'red' : ''}"><b>${no}</b></td><td class="day"><b data-stat="cw" data-id="${s.id}"></b></td><td><b data-stat="hw" data-id="${s.id}"></b></td></tr>`; }).join('')}</tbody><tfoot><tr><td class="nm">Guruh oʻrtachasi</td>${days.map(() => '<td class="day"></td><td></td><td></td>').join('')}<td class="day"></td><td></td><td class="day"><b data-stat="cw"></b></td><td><b data-stat="hw"></b></td></tr></tfoot></table></div>`
+        return `<tr><td class="nm">${esc(s.name)}</td>${days.map(d => cells(s, d)).join('')}<td class="day came"><b>${v.length - no}</b></td><td class="miss ${no ? 'red' : ''}"><b>${no}</b></td><td class="day"><b data-stat="cw" data-id="${s.id}"></b></td><td><b data-stat="hw" data-id="${s.id}"></b></td></tr>`; }).join('')}</tbody><tfoot><tr><td class="nm">Guruh oʻrtachasi</td>${days.map(d => `<td class="day"></td><td><b data-stat="cw" data-day="${d}"></b></td><td><b data-stat="hw" data-day="${d}"></b></td>`).join('')}<td class="day"></td><td></td><td class="day"><b data-stat="cw"></b></td><td><b data-stat="hw"></b></td></tr></tfoot></table></div>`
       : `<div class="card empty">${r.students.length ? 'Bu oyda dars yoʻq.' : 'Bu guruhda oʻquvchi yoʻq.<br><button class="pri" data-a="studentNew">Oʻquvchi qoʻshish</button>'}</div>`);
   },
   async tangalar() {
@@ -261,16 +259,42 @@ function lessonForm(d) {
   form(`${d.slice(8)}.${d.slice(5, 7)}, ${WD[wd(d)]}`, `<label>Dars raqami (boʻsh qolsa, oʻzi sanaladi)<input name="num" type="number" min="1" step="1" inputmode="numeric" placeholder="${cache.j.num[d] ?? ''}" value="${l.num ?? ''}"></label>${pair('cw', 'CW')}${pair('hw', 'HW')}`,
   async f => { await api('PUT', 'lesson', { ...Object.fromEntries(f), group_id: group, day: d }); toast('Saqlandi'); });
 }
-async function saveGrade(x) {
-  const score = x.value === '' ? null : +x.value;
-  try {
-    if (x.validity.badInput) throw new Error('Faqat son kiriting');
-    await api('PUT', 'grade', { student_id: +x.dataset.id, day: x.dataset.day, kind: x.dataset.k, score });
-    x.defaultValue = x.value;
-    const s = studentOf(+x.dataset.id), map = s?.[x.dataset.k];
-    if (map) { if (score === null) delete map[x.dataset.day]; else map[x.dataset.day] = score; updateStats(); }
-  } catch (e) { x.value = x.defaultValue; toast(e.message); }
+/* Baho, mavzu kodi va maksimal baho oynasiz, jadvalning oʻzida yoziladi. Serverga navbat bilan boradi */
+function saveGrade(x) {
+  if (x.validity.badInput) { x.value = x.defaultValue; return toast('Faqat son kiriting'); }
+  const j = cache.j, id = +x.dataset.id, { day, k } = x.dataset, score = x.value === '' ? null : +x.value;
+  saving = saving.then(async () => {
+    try {
+      await api('PUT', 'grade', { student_id: id, day, kind: k, score });
+      x.defaultValue = x.value;
+      const map = j.students.find(s => s.id === id)?.[k];
+      if (map) { if (score === null) delete map[day]; else map[day] = score; updateStats(); }
+    } catch (e) { x.value = x.defaultValue; toast(e.message); }
+  });
 }
+function saveLesson(x) {
+  if (x.validity.badInput) { x.value = x.defaultValue; return toast('Faqat son kiriting'); }
+  const j = cache.j, group = st.group, { day, f } = x.dataset, isMax = f.endsWith('_max'), text = x.value.trim();
+  const l = j.lessons[day] ||= { num: null, cw: '', hw: '', cw_max: null, hw_max: null };
+  const before = l[f], value = isMax ? (text === '' ? null : +text) : text;
+  const cells = v => { if (isMax) for (const g of document.querySelectorAll(`main .gr[data-day="${day}"][data-k="${f.slice(0, 2)}"]`)) g.max = v ?? ''; };
+  l[f] = value; cells(value);
+  saving = saving.then(async () => {
+    try {
+      await api('PUT', 'lesson', { group_id: group, day, num: l.num, cw: l.cw, hw: l.hw, cw_max: l.cw_max, hw_max: l.hw_max });
+      x.defaultValue = x.value; updateStats();
+    } catch (e) { l[f] = before; cells(before); x.value = x.defaultValue; toast(e.message); }
+  });
+}
+document.addEventListener('focusin', e => {
+  const x = e.target, c = x.dataset?.c; if (c !== 'grade' && c !== 'lesson') return;
+  // Maksimal baho hali yoʻq boʻlsa, kursor oʻsha katakka oʻtadi
+  if (c === 'grade' && !cache.j.lessons[x.dataset.day]?.[x.dataset.k + '_max']) {
+    const top = $(`main .hi[data-day="${x.dataset.day}"][data-f="${x.dataset.k}_max"]`);
+    if (top) { toast('Avval maksimal bahoni yozing'); top.focus(); return; }
+  }
+  x.select();
+});
 
 /* ---------- Amallar ---------- */
 const find = (L, id) => L.find(x => x.id === +id);
@@ -308,13 +332,19 @@ document.addEventListener('click', async e => {
 document.addEventListener('change', e => {
   const c = e.target.dataset.c, v = e.target.value; if (!c) return;
   if (c === 'grade') return saveGrade(e.target);
+  if (c === 'lesson') return saveLesson(e.target);
   if (c === 'group') st.group = +v || null;
   render();
 });
 // Enter bosilganda keyingi oʻquvchining shu katagiga oʻtadi
 document.addEventListener('keydown', e => {
-  const x = e.target; if (e.key !== 'Enter' || x.dataset?.c !== 'grade') return;
+  const x = e.target, c = x.dataset?.c; if (e.key !== 'Enter' || (c !== 'grade' && c !== 'lesson')) return;
   e.preventDefault();
+  if (c === 'lesson') { // kod → max → birinchi oʻquvchining bahosi
+    const { day, f } = x.dataset, k = f.slice(0, 2);
+    const to = f === k ? $(`main .hi[data-day="${day}"][data-f="${k}_max"]`) : $(`main .gr[data-day="${day}"][data-k="${k}"]:not([disabled])`);
+    return to && x.value !== '' ? to.focus() : x.blur();
+  }
   const next = x.closest('tr').nextElementSibling?.cells[x.closest('td').cellIndex]?.querySelector('input');
   next ? (next.focus(), next.select()) : x.blur();
 });
@@ -349,5 +379,5 @@ async function boot() {
   $('form').onsubmit = async e => { e.preventDefault(); const b = $('form .pri'); b.disabled = true; try { const { password, ...x } = Object.fromEntries(new FormData(e.target)); x.key = await passKey(x.login, password); token.set((await api('POST', r.setup ? 'setup' : 'login', x)).token); await boot(); } catch (x) { $('.err').textContent = x.message; b.disabled = false; } };
 }
 // Kechasi ochiq qolgan sahifada sana yangilansin
-document.addEventListener('visibilitychange', async () => { if (document.hidden || !st.me || dlg.open) return; try { const r = await get('me'); if (r.today !== st.today) st.today = r.today; render(); } catch {} });
+document.addEventListener('visibilitychange', async () => { if (document.hidden || !st.me || dlg.open || document.activeElement?.matches('main input')) return; try { const r = await get('me'); if (r.today !== st.today) st.today = r.today; render(); } catch {} });
 boot();
