@@ -112,3 +112,27 @@ test('parol almashsa, eski kirishlar yopiladi; CORS faqat sayt manzili', async (
   const r = await p('GET', '/api/groups');
   assert.equal(r.code, 200); assert.equal(r.headers.get('access-control-allow-origin'), 'https://sayt.test');
 });
+
+test('jurnal: maksimal baho, CW/HW chegarasi, dars raqami va ruxsat', async () => {
+  const { a, u, g1, s1 } = await setup();
+  const grade = (score, c = a, kind = 'cw') => c('PUT', '/api/grade', { student_id: s1, day: D, kind, score });
+  const lesson = (body, c = a) => c('PUT', '/api/lesson', { group_id: g1, day: D, ...body });
+  assert.equal((await grade(5)).code, 400);
+  assert.equal((await lesson({ cw: '1.3', cw_max: 10, num: 16 })).code, 200);
+  assert.equal((await grade(11)).code, 400);
+  assert.equal((await grade(-1)).code, 400);
+  assert.equal((await grade(1, a, 'hw')).code, 400);
+  assert.equal((await grade(8)).code, 200);
+  assert.equal((await lesson({ cw_max: 7 })).code, 400);
+  assert.equal((await lesson({ cw_max: '' })).code, 400);
+  assert.equal((await lesson({ cw_max: 0 })).code, 400);
+  assert.equal((await grade(3, u)).code, 404);
+  assert.equal((await lesson({ cw_max: 10 }, u)).code, 404);
+  let r = (await a('GET', `/api/register?group=${g1}&month=${M}`)).body;
+  assert.equal(r.students[0].cw[D], 8); assert.equal(r.lessons[D].num, 16); assert.equal(r.lessons[D].cw, '1.3');
+  const next = lastDay(M), nm = new Date(Date.parse(next + 'T00:00:00Z') + 864e5).toISOString().slice(0, 7);
+  assert.equal((await a('GET', `/api/register?group=${g1}&month=${nm}`)).body.base, 16);
+  assert.equal((await grade(null)).code, 200);
+  r = (await a('GET', `/api/register?group=${g1}&month=${M}`)).body;
+  assert.equal(r.students[0].cw[D], undefined);
+});

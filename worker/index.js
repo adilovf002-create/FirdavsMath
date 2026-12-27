@@ -172,14 +172,58 @@ on('PUT', 'activity', 'user', async c => {
   ]);
   return OK;
 });
+/* ---------- Jurnal: davomat, CW va HW ---------- */
 on('GET', 'register', 'user', async c => {
-  const g = await c.group(c.query.group), m = month(c.query.month), by = {}, dl = JSON.parse(g.days);
-  const marks = await c.all('SELECT a.* FROM attendance a JOIN students s ON s.id=a.student_id WHERE s.group_id=? AND a.day LIKE ?', g.id, m + '%');
-  const days = new Set(marks.map(x => x.day));
+  const g = await c.group(c.query.group), m = month(c.query.month), first = m + '-01', by = {}, dl = JSON.parse(g.days);
+  const [marks, grades, rows] = await Promise.all([
+    c.all('SELECT a.* FROM attendance a JOIN students s ON s.id=a.student_id WHERE s.group_id=? AND a.day LIKE ?', g.id, m + '%'),
+    c.all('SELECT x.* FROM grades x JOIN students s ON s.id=x.student_id WHERE s.group_id=? AND x.day LIKE ?', g.id, m + '%'),
+    c.all('SELECT day,num,cw,hw,cw_max,hw_max FROM lessons WHERE group_id=? AND day LIKE ?', g.id, m + '%')]);
+  const days = new Set([...marks, ...grades, ...rows].map(x => x.day));
   for (let i = 1; i <= 31; i++) { const d = `${m}-${String(i).padStart(2, '0')}`; if (isDay(d) && d <= today() && dl.includes(weekday(d))) days.add(d); }
-  for (const x of marks) (by[x.student_id] ??= {})[x.day] = x.status;
+  const of = id => by[id] ??= { marks: {}, cw: {}, hw: {} };
+  for (const x of marks) of(x.student_id).marks[x.day] = x.status;
+  for (const x of grades) of(x.student_id)[x.kind][x.day] = x.score;
+  // Oy boshigacha nechta dars oʻtilgan: oxirgi qoʻlda kiritilgan raqam + undan keyingi dars kunlari
+  const set = await c.q('SELECT day,num FROM lessons WHERE group_id=? AND num IS NOT NULL AND day<? ORDER BY day DESC LIMIT 1', g.id, first).first();
+  const base = (set?.num || 0) + await c.q(`SELECT count(*) n FROM (
+    SELECT a.day FROM attendance a JOIN students s ON s.id=a.student_id WHERE s.group_id=?1 AND a.day>?2 AND a.day<?3
+    UNION SELECT x.day FROM grades x JOIN students s ON s.id=x.student_id WHERE s.group_id=?1 AND x.day>?2 AND x.day<?3)`, g.id, set?.day || '', first).first('n');
   const L = await c.all(`SELECT s.id, ${NAME} name, s.archived FROM students s WHERE group_id=? ORDER BY name`, g.id);
-  return { days: [...days].sort(), students: L.filter(s => !s.archived || by[s.id]).map(s => ({ ...s, marks: by[s.id] || {} })) };
+  return {
+    days: [...days].sort(), base, lessons: Object.fromEntries(rows.map(x => [x.day, x])),
+    students: L.filter(s => !s.archived || by[s.id]).map(s => ({ ...s, ...(by[s.id] || { marks: {}, cw: {}, hw: {} }) })),
+  };
+});
+const whole = (v, max, what) => {
+  if (v === null || v === undefined || v === '') return null;
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 1 || n > max) throw new Bad(`${what} 1 dan ${max} gacha butun son boʻlsin`);
+  return n;
+};
+on('PUT', 'lesson', 'user', async c => {
+  const g = await c.group(c.body.group_id), d = c.body.day;
+  if (!isDay(d)) throw new Bad('Sana notoʻgʻri');
+  const num = whole(c.body.num, 10000, 'Dars raqami'), max = {};
+  for (const k of ['cw', 'hw']) {
+    max[k] = whole(c.body[k + '_max'], 1000, 'Maksimal baho');
+    const top = await c.q('SELECT max(x.score) n FROM grades x JOIN students s ON s.id=x.student_id WHERE s.group_id=? AND x.day=? AND x.kind=?', g.id, d, k).first('n');
+    if (top !== null && (max[k] === null || max[k] < top)) throw new Bad(`${k.toUpperCase()} boʻyicha ${top} baho qoʻyilgan, maksimal qiymat undan kichik boʻlolmaydi`);
+  }
+  await c.q(`INSERT INTO lessons (group_id,day,num,cw,hw,cw_max,hw_max) VALUES (?,?,?,?,?,?,?)
+    ON CONFLICT DO UPDATE SET num=excluded.num, cw=excluded.cw, hw=excluded.hw, cw_max=excluded.cw_max, hw_max=excluded.hw_max`,
+    g.id, d, num, str(c.body.cw, 30), str(c.body.hw, 30), max.cw, max.hw).run();
+  return OK;
+});
+on('PUT', 'grade', 'user', async c => {
+  const { kind, score } = c.body, d = pastDay(c.body.day), s = await c.student(c.body.student_id);
+  if (!['cw', 'hw'].includes(kind)) throw new Bad('Baho turi notoʻgʻri');
+  if (score === null) { await c.q('DELETE FROM grades WHERE student_id=? AND day=? AND kind=?', s.id, d, kind).run(); return OK; }
+  const l = await c.q('SELECT cw_max,hw_max FROM lessons WHERE group_id=? AND day=?', s.group_id, d).first(), max = l?.[kind + '_max'];
+  if (!max) throw new Bad('Avval maksimal bahoni kiriting');
+  if (!Number.isInteger(score) || score < 0 || score > max) throw new Bad(`Baho 0 dan ${max} gacha butun son boʻlsin`);
+  await c.q('INSERT INTO grades VALUES (?,?,?,?) ON CONFLICT DO UPDATE SET score=excluded.score', s.id, d, kind, score).run();
+  return OK;
 });
 
 /* ---------- Tangalar ---------- */
